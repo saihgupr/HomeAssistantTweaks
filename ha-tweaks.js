@@ -9981,9 +9981,10 @@
   /* ================================================================
    * Tweak: Version history in editors (Version Control ingress)
    * - Opt-in (defaultEnabled false): a history toolbar button in the
-   *   native automation/script editor. Hidden for non-admins, outside
-   *   editor routes, in YAML mode, for unsaved (`new`) editors, and
-   *   until VC probes reachable (one probe per editor id).
+   *   native automation/script editor. Hidden for non-admins unless a
+   *   direct Version Control URL is set (Docker installs, where there
+   *   is no Supervisor to ask), outside editor routes, in YAML mode,
+   *   for unsaved (`new`) editors, and until VC probes reachable.
    * - One history-metadata payload per open; rows show the message
    *   headline plus date, author and short hash. Restore is offered
    *   on edit routes for admins only.
@@ -12258,9 +12259,7 @@
         }
         this._sentinel = null;
       }
-      const canRestore =
-        !this._isShowRoute() &&
-        (VcClient.isAdmin() || !!VcClient.directUrl());
+      const canRestore = !this._isShowRoute() && VcClient.isAdmin();
       for (let i = this._rendered; i < all.length; i++) {
         try {
           list.appendChild(
@@ -12324,9 +12323,7 @@
       }
       let canRestore = false;
       try {
-        canRestore =
-          !this._isShowRoute() &&
-          (VcClient.isAdmin() || !!VcClient.directUrl());
+        canRestore = !this._isShowRoute() && VcClient.isAdmin();
       } catch (e) {
         canRestore = false;
       }
