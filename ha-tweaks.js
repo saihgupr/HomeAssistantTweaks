@@ -23,7 +23,7 @@
   // wins and the duplicate exits before registering listeners.
   if (window.HATweaks && window.HATweaks._loaded) return;
 
-  const HA_TWEAKS_VERSION = '1.22.25';
+  const HA_TWEAKS_VERSION = '1.22.26';
   const CONFIG_KEY = 'ha_tweaks_config';
   // Pre-1.9.0 keys: read once as fallback so existing users keep their toggles.
   const LEGACY_CONFIG_KEY = 'ha_mods_config';
@@ -2238,14 +2238,19 @@
         // ignore
       }
       this._clearQuickBarHint();
-      this._closeQuickBar(quickBar);
-      this.closeAll();
       if (itemId === 'edit') {
+        // The editor replaces the page, so the results go with it.
+        this._closeQuickBar(quickBar);
+        this.closeAll();
         this._openEditor(entityId, configId);
-      } else {
-        // Same confirmation the context menu uses; nothing deletes silently.
-        this._showDeleteConfirm(entityId, friendlyName, configId);
+        return;
       }
+      // Same confirmation the context menu uses; nothing deletes silently. The
+      // results stay open underneath it, so cancelling puts you back on the
+      // row you were looking at, and the confirmation lives in the top layer
+      // above the still-open search.
+      this._menuTopLayer = true;
+      this._showDeleteConfirm(entityId, friendlyName, configId);
     },
 
     // The popup opens on its first page. Home Assistant swaps in settings,

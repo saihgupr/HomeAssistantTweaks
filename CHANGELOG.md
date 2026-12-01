@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.22.26] - 2026-12-01
+
+### Changed
+- The left arrow's delete confirmation opens on top of the quick search results instead of closing them, so the search stays where it was. Cancel, Delete or Escape leaves the results open on the row you were looking at.
+
 ## [1.22.25] - 2026-12-01
 
 ### Fixed
