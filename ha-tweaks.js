@@ -293,6 +293,19 @@
     saveConfig(cfg);
   }
 
+  // Docker installs of Version Control are reached directly instead of
+  // through Supervisor ingress. Empty means "use the add-on".
+  function getVcDirectUrl() {
+    try {
+      const cfg = loadConfig();
+      return cfg && typeof cfg.vcDirectUrl === 'string'
+        ? cfg.vcDirectUrl.trim().replace(/\/+$/, '')
+        : '';
+    } catch (e) {
+      return '';
+    }
+  }
+
   /* ---------- core: HA instance ---------- */
   function getHomeAssistant() {
     return document.querySelector('home-assistant');
@@ -9172,6 +9185,7 @@
     },
 
     _showVcNote: function (entry) {
+      if (VcClient.directUrl()) return false;
       return (
         this._vcInstalled === false &&
         entry &&
@@ -9199,6 +9213,84 @@
       wrap.appendChild(document.createTextNode('Requires '));
       wrap.appendChild(link);
       wrap.appendChild(document.createTextNode(' to work.'));
+      return wrap;
+    },
+
+    _makeVcUrlField: function () {
+      const wrap = document.createElement('div');
+      wrap.setAttribute('data-ha-tweaks', 'settings-vc-url');
+      wrap.style.cssText = 'margin-top:8px;display:block;';
+
+      const line = document.createElement('div');
+      line.style.cssText = 'display:flex;align-items:center;gap:6px;';
+
+      const input = document.createElement('input');
+      input.type = 'url';
+      input.value = VcClient.directUrl();
+      input.placeholder = 'Docker URL, e.g. http://192.168.1.5:8099';
+      input.setAttribute('aria-label', 'Version Control URL');
+      input.style.cssText = [
+        'flex:1 1 auto',
+        'min-width:0',
+        'height:32px',
+        'padding:0 8px',
+        'box-sizing:border-box',
+        'border:1px solid var(--ha-color-border-neutral-quiet,var(--divider-color,#e0e0e0))',
+        'border-radius:6px',
+        'background:var(--card-background-color,#ffffff)',
+        'color:var(--primary-text-color,#212121)',
+        'font-family:inherit',
+        'font-size:12px',
+        'outline:none',
+      ].join(';');
+
+      const save = document.createElement('button');
+      save.type = 'button';
+      save.textContent = 'Save';
+      save.style.cssText = [
+        'flex:0 0 auto',
+        'height:32px',
+        'padding:0 12px',
+        'border:0',
+        'border-radius:6px',
+        'background:var(--primary-color,#03a9f4)',
+        'color:var(--white-color,#ffffff)',
+        'font-family:inherit',
+        'font-size:12px',
+        'font-weight:600',
+        'cursor:pointer',
+      ].join(';');
+      save.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        VcClient.setDirectUrl(input.value);
+        input.value = VcClient.directUrl();
+        save.textContent = 'Saved';
+        setTimeout(function () {
+          save.textContent = 'Save';
+        }, 1500);
+      });
+
+      const note = document.createElement('div');
+      note.style.cssText =
+        'margin-top:4px;font-size:11px;line-height:1.35;' +
+        'color:var(--secondary-text-color,#727272);';
+      note.textContent =
+        'Leave empty to use the add-on. Docker: add this Home Assistant ' +
+        'origin to HAVC_ALLOWED_ORIGINS; if HA is on HTTPS, HAVC must be too.';
+
+      line.appendChild(input);
+      line.appendChild(save);
+      wrap.appendChild(line);
+      wrap.appendChild(note);
+      wrap.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+      });
+      wrap.addEventListener('mousedown', function (ev) {
+        ev.stopPropagation();
+      });
+      input.addEventListener('keydown', function (ev) {
+        ev.stopPropagation();
+      });
       return wrap;
     },
 
@@ -9264,8 +9356,13 @@
         let target = ev && ev.target;
         try {
           if (target && typeof target.closest === 'function') {
-            // The switch and the links keep their own focus behaviour.
-            if (target.closest('a') || target.closest('[role="switch"]')) return;
+            // The switch, links and the URL field keep their own focus behaviour.
+            if (
+              target.closest('a, input, button, textarea, select') ||
+              target.closest('[role="switch"]')
+            ) {
+              return;
+            }
           }
         } catch (e) {
           // fall through
@@ -9375,6 +9472,9 @@
       text.appendChild(supporting);
       if (self._showVcNote(entry)) {
         text.appendChild(self._makeVcNote());
+      }
+      if (entry.group === 'tweak' && entry.id === 'editor-version-history') {
+        text.appendChild(self._makeVcUrlField());
       }
       row.appendChild(text);
 
@@ -9532,6 +9632,27 @@
     _lastProbeResult: null,
     _lastProbeTime: 0,
 
+    directUrl: function () {
+      return getVcDirectUrl();
+    },
+
+    setDirectUrl: function (url) {
+      const clean = String(url || '').trim().replace(/\/+$/, '');
+      const cfg = loadConfig();
+      if (clean) cfg.vcDirectUrl = clean;
+      else delete cfg.vcDirectUrl;
+      saveConfig(cfg);
+
+      // Drop every cached ingress lookup so the next request uses the new URL.
+      this._slug = clean ? '__direct__' : null;
+      this._baseUrl = clean || null;
+      this._baseUrlSlug = clean ? '__direct__' : null;
+      this._session = null;
+      this._sessionSlug = null;
+      this._lastProbeResult = null;
+      this._lastProbeTime = 0;
+    },
+
     isAdmin: function () {
       try {
         const hass = getHass();
@@ -9553,6 +9674,11 @@
 
     discoverSlug: function () {
       const self = this;
+      const direct = self.directUrl();
+      if (direct) {
+        self._slug = '__direct__';
+        return Promise.resolve('__direct__');
+      }
       if (self._slug) return Promise.resolve(self._slug);
       let hass = null;
       try {
@@ -9584,6 +9710,13 @@
 
     getIngressUrl: function (slug) {
       const self = this;
+      if (slug === '__direct__') {
+        const direct = self.directUrl();
+        if (!direct) return Promise.reject(new Error('no direct url'));
+        self._baseUrl = direct;
+        self._baseUrlSlug = slug;
+        return Promise.resolve(direct);
+      }
       if (self._baseUrl && self._baseUrlSlug === slug) {
         return Promise.resolve(self._baseUrl);
       }
@@ -9649,6 +9782,9 @@
 
     ensureSession: function (slug, force) {
       const self = this;
+      // A direct Docker URL has no Supervisor ingress session; the browser
+      // handles HAVC's own basic auth (with credentials included below).
+      if (slug === '__direct__') return Promise.resolve(null);
       if (!force && self._session && self._sessionSlug === slug) {
         return Promise.resolve(self._session);
       }
@@ -9707,7 +9843,10 @@
         if (!slug) throw new Error('version control addon not found');
         return self.getIngressUrl(slug).then(function (baseUrl) {
           const doFetch = function () {
-            const init = { method: method, credentials: 'same-origin' };
+            const init = {
+              method: method,
+              credentials: self.directUrl() ? 'include' : 'same-origin',
+            };
             if (body !== null && body !== undefined) {
               init.headers = { 'Content-Type': 'application/json' };
               try {
@@ -9739,7 +9878,7 @@
     // Set force=true to bypass cache.
     probeAvailable: function (domain, routeId, force) {
       const self = this;
-      if (!self.isAdmin()) return Promise.resolve(false);
+      if (!self.isAdmin() && !self.directUrl()) return Promise.resolve(false);
       const now = Date.now();
       if (!force && self._lastProbeResult !== null && self._lastProbeResult !== undefined) {
         const ttl = self._lastProbeResult ? 60000 : 15000;
@@ -10696,7 +10835,8 @@
       }
       if (this._probeInFlight) return;
       // Non-admins never see the button; skip supervisor traffic entirely.
-      if (!VcClient.isAdmin()) return;
+      // A direct Docker URL needs no supervisor access, so allow it for them.
+      if (!VcClient.isAdmin() && !VcClient.directUrl()) return;
       this._probeInFlight = true;
       VcClient.probeAvailable(domain, routeId)
         .then(function (ok) {
@@ -12045,7 +12185,9 @@
         }
         this._sentinel = null;
       }
-      const canRestore = !this._isShowRoute() && VcClient.isAdmin();
+      const canRestore =
+        !this._isShowRoute() &&
+        (VcClient.isAdmin() || !!VcClient.directUrl());
       for (let i = this._rendered; i < all.length; i++) {
         try {
           list.appendChild(
@@ -12109,7 +12251,9 @@
       }
       let canRestore = false;
       try {
-        canRestore = !this._isShowRoute() && VcClient.isAdmin();
+        canRestore =
+          !this._isShowRoute() &&
+          (VcClient.isAdmin() || !!VcClient.directUrl());
       } catch (e) {
         canRestore = false;
       }
