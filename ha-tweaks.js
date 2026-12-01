@@ -23,7 +23,7 @@
   // wins and the duplicate exits before registering listeners.
   if (window.HATweaks && window.HATweaks._loaded) return;
 
-  const HA_TWEAKS_VERSION = '1.22.24';
+  const HA_TWEAKS_VERSION = '1.22.25';
   const CONFIG_KEY = 'ha_tweaks_config';
   // Pre-1.9.0 keys: read once as fallback so existing users keep their toggles.
   const LEGACY_CONFIG_KEY = 'ha_mods_config';
@@ -2248,9 +2248,77 @@
       }
     },
 
+    // The popup opens on its first page. Home Assistant swaps in settings,
+    // history, details or related inside the same dialog, and stacks child
+    // views on top, so the keys have to stop there. The page is read from the
+    // dialog element, with the rendered settings page as a fallback for a
+    // build that renames the fields.
+    _moreInfoOnFirstPage: function (path) {
+      let dialog = null;
+      for (let i = 0; path && i < path.length; i++) {
+        const el = path[i];
+        if (!el || typeof el !== 'object') continue;
+        let tag = '';
+        try {
+          tag = ((el.tagName || '') + '').toUpperCase();
+        } catch (e) {
+          tag = '';
+        }
+        if (tag === 'HA-MORE-INFO-DIALOG') {
+          dialog = el;
+          break;
+        }
+      }
+      if (!dialog) return false;
+      // Home Assistant mirrors the open page into the URL, so this holds even
+      // when the dialog's own fields are not readable.
+      try {
+        const view = new URLSearchParams(window.location.search).get('more-info-view');
+        if (view && view !== 'info') return false;
+      } catch (e) {
+        // fall through to the dialog
+      }
+      try {
+        if (typeof dialog._currView === 'string' && dialog._currView !== 'info') {
+          return false;
+        }
+      } catch (e) {
+        // fall through to what the dialog renders
+      }
+      try {
+        if (Array.isArray(dialog._childViewStack) && dialog._childViewStack.length) {
+          return false;
+        }
+      } catch (e) {
+        // fall through to what the dialog renders
+      }
+      // Last word goes to what the dialog actually renders: any page other
+      // than the first one lives in a wrapper or an element of its own.
+      try {
+        const root = dialog.shadowRoot;
+        if (
+          root &&
+          root.querySelector(
+            'ha-more-info-settings, ha-more-info-history-and-logbook, ' +
+              'ha-more-info-related, ha-more-info-details, ha-more-info-add-to, ' +
+              '.settings-view, .child-view'
+          )
+        ) {
+          return false;
+        }
+      } catch (e) {
+        // ignore
+      }
+      return true;
+    },
+
     // The entity popup is a modal dialog, so it is closed before the editor
     // opens or the confirmation appears.
     _handleMoreInfoArrow: function (ev, path) {
+      // Only the popup's first page answers to the arrows: a key pressed
+      // inside the entity's settings must never delete the entity being
+      // edited or open its editor.
+      if (!this._moreInfoOnFirstPage(path)) return;
       const entityId = this._moreInfoEntityId();
       if (
         typeof entityId !== 'string' ||

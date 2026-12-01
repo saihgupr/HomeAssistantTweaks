@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.22.25] - 2026-12-01
+
+### Fixed
+- The left and right arrow shortcuts stay on an automation or script popup's first page. Inside its Settings page, History, Details or Related view, the keys do nothing instead of deleting the automation or opening its editor.
+
 ## [1.22.24] - 2026-12-01
 
 ### Fixed
