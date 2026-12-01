@@ -5,18 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.22.27] - 2026-12-01
 
 ### Added
-- A Version Control URL setting for Docker installs, where the add-on is reached directly instead of through Supervisor ingress. History and restore use that URL; restoring still needs Home Assistant admin rights.
+- A Version Control URL setting for Docker installs, where the add-on is reached directly instead of through Supervisor ingress. History uses that URL, and leaving the field empty keeps the add-on. Docker users have to add their Home Assistant origin to Version Control's `HAVC_ALLOWED_ORIGINS`, and if Home Assistant is served over HTTPS that URL has to be HTTPS too.
+
+### Changed
+- On a direct URL, requests carry the browser's own credentials so Version Control's basic auth applies, and history is readable without Supervisor. Restoring a version stays admin-only, because the URL on its own is not a permission check.
 
 ### Fixed
 - The Version Control history button is no longer stuck hidden for non-admins on Docker installs once a direct URL is set.
 
 ## [1.22.26] - 2026-12-01
 
-### Changed
-- The left arrow's delete confirmation opens on top of the quick search results instead of closing them, so the search stays where it was. Cancel, Delete or Escape leaves the results open on the row you were looking at.
+### Fixed
+- The left arrow's delete confirmation used to close the quick search results before it appeared. It now opens on top of them, and Cancel, Delete or Escape leaves the search open on the row you were looking at.
 
 ## [1.22.25] - 2026-12-01
 
@@ -25,14 +28,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.22.24] - 2026-12-01
 
-### Fixed
-- The lifted sidebar row no longer turns into a dark block with a missing icon while you drag it. It is drawn from the row's own measured geometry and the icon it is already showing, instead of a clone of Home Assistant's row element, which drops the icon (Home Assistant sets it as a JavaScript property, and cloning only copies attributes).
-- The lifted row stays under the pointer in the narrow sidebar too, because it is no longer positioned inside Home Assistant's sliding drawer.
-
 ### Changed
 - Dragging a sidebar item now opens a real gap where it will land: the rows in between slide out of the way, and the row settles into that gap when you let go.
 - Auto-scroll near the top or bottom of the sidebar speeds up with how far the pointer is from the edge, instead of moving at one fixed speed.
 - Letting go no longer flashes the old order before the new one appears.
+
+### Fixed
+- The lifted sidebar row no longer turns into a dark block with a missing icon while you drag it. It is drawn from the row's own measured geometry and the icon it is already showing, instead of a clone of Home Assistant's row element, which drops the icon (Home Assistant sets it as a JavaScript property, and cloning only copies attributes).
+- The lifted row stays under the pointer in the narrow sidebar too, because it is no longer positioned inside Home Assistant's sliding drawer.
 
 ## [1.22.23] - 2026-11-23
 
@@ -191,7 +194,7 @@ First public release.
 ## [1.18.25] - 2026-11-10
 
 ### Fixed
-- The version history popup keeps loading older commits as you scroll. It stopped after one extra page (75 rows), so a long history looked like it only went back a few days even though the addon had months of commits.
+- The version history popup keeps loading older commits as you scroll. It stopped after one extra page (75 rows), so a long history looked like it only went back a few days even though the add-on had months of commits.
 
 ## [1.18.24] - 2026-11-10
 
@@ -201,7 +204,7 @@ First public release.
 ## [1.18.22] - 2026-11-10
 
 ### Fixed
-- The editor version bar now finds the same number of versions as the Version Control panel. It compared normalized configs (ignoring key order and `id`s) and stopped as soon as the newest version was found, while the addon diffs the raw YAML and walks the whole history. Both now match, for example 54 versions for Devices Automations instead of 3.
+- The editor version bar now finds the same number of versions as the Version Control panel. It compared normalized configs (ignoring key order and `id`s) and stopped as soon as the newest version was found, while the add-on diffs the raw YAML and walks the whole history. Both now match, for example 54 versions for Devices Automations instead of 3.
 
 ## [1.18.21] - 2026-11-10
 
@@ -289,12 +292,12 @@ First public release.
 ## [1.18.7] - 2026-11-07
 
 ### Added
-- Added GitHub and Donate links with icons at the bottom right of the Settings menu, in that order, matching the Time Machine footer style.
+- GitHub and Donate links with icons at the bottom right of the Settings menu, in that order, matching the Time Machine footer style.
 
 ## [1.18.6] - 2026-11-07
 
 ### Changed
-- The Version history tweak remains visible in Settings when the Version Control addon is not installed, and now shows an inline note next to its title: "Requires Home Assistant Version Control to work." The addon name links to its repository.
+- The Version history tweak remains visible in Settings when the Version Control add-on is not installed, and now shows an inline note next to its title: "Requires Home Assistant Version Control to work." The add-on name links to its repository.
 
 ## [1.18.5] - 2026-11-07
 
@@ -319,7 +322,7 @@ First public release.
 ## [1.18.1] - 2026-11-07
 
 ### Changed
-- Editor version navigation now matches the Home Assistant Editor addon's version bar: a wider rounded pill with full-height arrow targets at each edge, a fixed-width centered date label, and the addon's amber historical-preview treatment.
+- Editor version navigation now matches the Home Assistant Editor add-on's version bar: a wider rounded pill with full-height arrow targets at each edge, a fixed-width centered date label, and the add-on's amber historical-preview treatment.
 
 ## [1.18.0] - 2026-11-07
 
@@ -329,12 +332,12 @@ First public release.
 ## [1.17.1] - 2026-11-07
 
 ### Fixed
-- Fixed Version history ingress communication and button visibility: discover the Version Control addon's `ingress_url` via `supervisor/ingress/info`, mint ingress session tokens via `supervisor/ingress/session`, and establish the `ingress_session` cookie required by Supervisor. Render the toolbar button using the native `mdi:history` SVG path and replace sticky failure cache with a self-healing 15-second retry cooldown. Also exposed `window.HATweaks.vcClient` and `window.HATweaks.editorVersionHistory` for console diagnosis.
+- Version history ingress communication and button visibility: discover the Version Control add-on's `ingress_url` via `supervisor/ingress/info`, mint ingress session tokens via `supervisor/ingress/session`, and establish the `ingress_session` cookie required by Supervisor. Render the toolbar button using the native `mdi:history` SVG path and replace sticky failure cache with a self-healing 15-second retry cooldown. Also exposed `window.HATweaks.vcClient` and `window.HATweaks.editorVersionHistory` for console diagnosis.
 
 ## [1.17.0] - 2026-11-07
 
 ### Added
-- Added opt-in `Version history in editors` tweak (off by default, admins only). When the Version Control addon is installed, the native automation/script editor gains a history toolbar button showing the version list (message, date, author, short hash) with search, progressive loading, and one-click restore guarded by an unsaved-changes confirm step.
+- An opt-in `Version history in editors` tweak (off by default, admins only). When the Version Control add-on is installed, the native automation/script editor gains a history toolbar button showing the version list (message, date, author, short hash) with search, progressive loading, and one-click restore guarded by an unsaved-changes confirm step.
 
 ## [1.16.3] - 2026-11-06
 
@@ -354,7 +357,7 @@ First public release.
 ## [1.16.0] - 2026-11-06
 
 ### Added
-- Added `Rename by clicking the title` tweak for the automation and script editors. Click the name in the editor header to edit it in place. Enter or blur commits the change, Escape cancels, and the normal Save action persists it.
+- A `Rename by clicking the title` tweak for the automation and script editors. Click the name in the editor header to edit it in place. Enter or blur commits the change, Escape cancels, and the normal Save action persists it.
 
 ## [1.15.3] - 2026-11-06
 
@@ -364,10 +367,10 @@ First public release.
 ## [1.15.2] - 2026-11-06
 
 ### Added
-- Added a stable `ha-tweaks-loader.js` entry point. `frontend.extra_module_url` now points at the loader, which reads the current `ha-tweaks.js` ETag and imports that build. Deploying an update no longer requires editing `configuration.yaml` or restarting Home Assistant.
+- A stable `ha-tweaks-loader.js` entry point. `frontend.extra_module_url` now points at the loader, which reads the current `ha-tweaks.js` ETag and imports that build. Deploying an update no longer requires editing `configuration.yaml` or restarting Home Assistant.
 
 ### Fixed
-- Removed non-functional shortcut hints from the editor row context menu (`Copy`, `Paste`, `Cut`, and `Delete`).
+- The editor row context menu no longer shows the non-functional shortcut hints (`Copy`, `Paste`, `Cut`, and `Delete`).
 
 ## [1.15.1] - 2026-11-06
 
@@ -483,16 +486,16 @@ First public release.
 - Native paste action support across editor row context menu, keyboard shortcuts, and native event handlers with collapse state inheritance.
 
 ### Fixed
-- Fixed newly duplicated or pasted rows inadvertently appearing expanded in sidebar mode (`optionsInSidebar`).
-- Removed conflicting `toggle-collapsed` event dispatch on inner `<ha-automation-row>` during row collapse.
-- Improved collapse state detection to prioritize panel state in inline mode and row state in sidebar mode.
+- Newly duplicated or pasted rows no longer appear expanded in sidebar mode (`optionsInSidebar`).
+- The conflicting `toggle-collapsed` event dispatch on inner `<ha-automation-row>` during row collapse is gone.
+- Collapse state detection prioritizes panel state in inline mode and row state in sidebar mode.
 
 ## [1.8.1] - 2026-10-25
 
 ### Fixed
-- Fixed row duplication inadvertently expanding all sibling rows and stripping triggers or conditions.
-- Added fallback custom event dispatching in `_tryNative` matching Home Assistant 2026.10 row event structures.
-- Added `_rowSnapshotIndex` to accurately preserve collapse states across mixed triggers, conditions, and actions.
+- Row duplication no longer expands all sibling rows or strips triggers and conditions.
+- A fallback custom event dispatch in `_tryNative` matches Home Assistant 2026.10 row event structures.
+- `_rowSnapshotIndex` preserves collapse states across mixed triggers, conditions, and actions.
 
 ## [1.8.0] - 2026-10-18
 
@@ -502,7 +505,7 @@ First public release.
 ## [1.7.6] - 2026-10-10
 
 ### Fixed
-- Improved deep shadow DOM traversal for nested `<ha-expansion-panel>` elements to ensure reliable snapshot and collapse restoration.
+- Deeper shadow DOM traversal for nested `<ha-expansion-panel>` elements keeps snapshot and collapse restoration reliable.
 
 ## [1.7.0] - 2026-10-01
 
