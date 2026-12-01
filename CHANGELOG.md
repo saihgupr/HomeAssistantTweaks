@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.22.24] - 2026-12-01
+
+### Fixed
+- The lifted sidebar row no longer turns into a dark block with a missing icon while you drag it. It is drawn from the row's own measured geometry and the icon it is already showing, instead of a clone of Home Assistant's row element, which drops the icon (Home Assistant sets it as a JavaScript property, and cloning only copies attributes).
+- The lifted row stays under the pointer in the narrow sidebar too, because it is no longer positioned inside Home Assistant's sliding drawer.
+
+### Changed
+- Dragging a sidebar item now opens a real gap where it will land: the rows in between slide out of the way, and the row settles into that gap when you let go.
+- Auto-scroll near the top or bottom of the sidebar speeds up with how far the pointer is from the edge, instead of moving at one fixed speed.
+- Letting go no longer flashes the old order before the new one appears.
+
 ## [1.22.23] - 2026-11-23
 
 ### Removed

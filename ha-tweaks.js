@@ -23,7 +23,7 @@
   // wins and the duplicate exits before registering listeners.
   if (window.HATweaks && window.HATweaks._loaded) return;
 
-  const HA_TWEAKS_VERSION = '1.22.23';
+  const HA_TWEAKS_VERSION = '1.22.24';
   const CONFIG_KEY = 'ha_tweaks_config';
   // Pre-1.9.0 keys: read once as fallback so existing users keep their toggles.
   const LEGACY_CONFIG_KEY = 'ha_mods_config';
@@ -7268,22 +7268,30 @@
    * - Persists through HA's own sidebar user data (frontend/set_user_data,
    *   key "sidebar"), the same store Edit sidebar writes. So the order
    *   syncs per user across devices and both UIs stay consistent.
-   * - Lit owns the list, so the drag never moves real nodes: it shows a
-   *   floating clone + an insertion line, then saves and lets HA re-render
-   *   from the new order (no snap-back, no broken click handlers).
+   * - Lit owns the list, so the drag never moves real nodes: the rows
+   *   between the old and the new slot slide by one pitch to open a gap,
+   *   a lifted copy follows the pointer, and HA re-renders from the new
+   *   order once it is saved (no snap-back, no broken click handlers).
+   * - The lifted row is drawn from measured geometry and the icon's
+   *   already-rendered path. Cloning Home Assistant's row element drops
+   *   the icon, because the icon is bound as a JS property.
    * ================================================================ */
   const SIDEBAR_ITEM_PREFIX = 'sidebar-panel-';
   const SIDEBAR_HOLD_MS = 320;
   const SIDEBAR_MOUSE_THRESHOLD_PX = 5;
   const SIDEBAR_TOUCH_CANCEL_PX = 10;
   const SIDEBAR_AUTOSCROLL_EDGE_PX = 48;
-  const SIDEBAR_AUTOSCROLL_STEP_PX = 9;
+  const SIDEBAR_AUTOSCROLL_MIN_PX = 4;
+  const SIDEBAR_AUTOSCROLL_MAX_PX = 24;
+  const SIDEBAR_SHIFT_MS = 170;
+  const SIDEBAR_RETURN_MS = 140;
+  const SIDEBAR_SETTLE_MS = 700;
+  const SIDEBAR_SVG_NS = 'http://www.w3.org/2000/svg';
 
   const SidebarDragTweak = {
     id: 'sidebar-drag',
     name: 'Drag to reorder sidebar',
-    description:
-      'Hold and drag sidebar items to reorder them.',
+    description: 'Hold and drag sidebar items to reorder them.',
     defaultEnabled: true,
 
     _onPointerDown: null,
@@ -7292,11 +7300,13 @@
     _onClickCapture: null,
     _onTouchMove: null,
     _onKeyDown: null,
+    _onDragStart: null,
     _drag: null,
+    _pendingDrop: null,
     _holdTimer: null,
     _scrollFrame: null,
     _swallowClickUntil: 0,
-    _onDragStart: null,
+    _prevUserSelect: '',
 
     init: function () {
       const self = this;
@@ -7414,6 +7424,7 @@
         window.removeEventListener('keydown', this._onKeyDown, { capture: true });
         this._onKeyDown = null;
       }
+      this._flushPendingDrop();
       this._cancelDrag();
     },
 
@@ -7526,12 +7537,24 @@
         pointerType: ev.pointerType || 'mouse',
         startX: typeof ev.clientX === 'number' ? ev.clientX : 0,
         startY: typeof ev.clientY === 'number' ? ev.clientY : 0,
+        lastX: 0,
+        lastY: 0,
         active: false,
-        ghost: null,
-        indicator: null,
-        offsetY: 0,
-        rect: null,
+        rows: null,
+        dragIndex: -1,
+        slotPx: 0,
+        scrollTop: 0,
         dropIndex: 0,
+        ghost: null,
+        ghostX: 0,
+        ghostY: 0,
+        grabOffsetX: 0,
+        grabOffsetY: 0,
+        originRect: null,
+        scrollDir: 0,
+        scrollStrength: 0,
+        reconcileFrame: null,
+        ghostTimer: null,
       };
       // Touch has no hover cue, so a short hold lifts the item before dragging.
       // Mouse/pen lift as soon as the pointer actually moves.
@@ -7578,149 +7601,86 @@
       const drag = this._drag;
       if (!drag) return;
       const item = drag.item;
+      this._clearHoldTimer();
+      // A previous drop may still be holding inline styles until Home
+      // Assistant re-renders. Clear them before measuring, or this drag
+      // starts from a slot that is still visually shifted.
+      this._flushPendingDrop();
       let rect = null;
       try {
         rect = item.getBoundingClientRect();
       } catch (e) {
         rect = null;
       }
-      if (!rect || !rect.height) {
-        this._cancelDrag();
-        return;
-      }
-      drag.active = true;
-      drag.rect = rect;
-      drag.offsetY = Math.max(0, Math.min(rect.height, y - rect.top));
-      this._clearHoldTimer();
-
-      const root = this._root();
-      if (!root || typeof root.appendChild !== 'function') {
+      if (!rect || !rect.height || !item.isConnected) {
         this._cancelDrag();
         return;
       }
 
-      // Floating clone, appended inside ha-sidebar's shadow root so it picks
-      // up the sidebar's own item styles instead of looking foreign.
-      let ghost = null;
-      try {
-        ghost = item.cloneNode(true);
-      } catch (e) {
-        ghost = null;
+      const measured = this._measureRows(item);
+      if (!measured) {
+        this._cancelDrag();
+        return;
       }
-      if (ghost) {
-        try {
-          ghost.removeAttribute('id');
-          ghost.removeAttribute('href');
-          ghost.removeAttribute('aria-current');
-          if (ghost.classList) ghost.classList.remove('selected');
-          ghost.setAttribute('data-ha-tweaks', 'sidebar-drag-ghost');
-          ghost.style.cssText = [
-            'position:fixed',
-            'left:' + rect.left + 'px',
-            'top:' + rect.top + 'px',
-            'width:' + rect.width + 'px',
-            'margin:0',
-            'z-index:999999',
-            'pointer-events:none',
-            'opacity:0.98',
-            // The clone does not inherit :hover, so it has no background of
-            // its own. Paint the sidebar surface or the rows underneath show
-            // through the lifted item.
-            'background:var(--sidebar-background-color,var(--card-background-color,#1c1c1c))',
-            'outline:1px solid var(--divider-color,rgba(255,255,255,.12))',
-            'transform:scale(1.03)',
-            'box-shadow:0 10px 28px rgba(0,0,0,0.32)',
-            'border-radius:var(--ha-border-radius-sm,8px)',
-            'transition:box-shadow 120ms ease-out, transform 120ms ease-out',
-          ].join(';');
-          root.appendChild(ghost);
-        } catch (e) {
-          ghost = null;
-        }
+      drag.rows = measured.rows;
+      drag.dragIndex = measured.dragIndex;
+      drag.slotPx = measured.slotPx;
+      drag.scrollTop = measured.scrollTop;
+      drag.originRect = {
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+      };
+      drag.grabOffsetX = Math.max(0, Math.min(rect.width, x - rect.left));
+      drag.grabOffsetY = Math.max(0, Math.min(rect.height, y - rect.top));
+
+      const ghost = this._buildGhost(item, rect);
+      if (!ghost) {
+        this._cancelDrag();
+        return;
       }
       drag.ghost = ghost;
+      drag.ghostX = rect.left;
+      drag.ghostY = rect.top;
 
-      // Insertion line: fixed so it is never clipped by the scroll container.
-      let indicator = null;
-      try {
-        indicator = document.createElement('div');
-        indicator.setAttribute('data-ha-tweaks', 'sidebar-drag-indicator');
-        indicator.style.cssText = [
-          'position:fixed',
-          'left:' + rect.left + 'px',
-          'top:' + rect.top + 'px',
-          'width:' + rect.width + 'px',
-          'height:3px',
-          'margin:0',
-          'padding:0',
-          'border:0',
-          'border-radius:2px',
-          'background:var(--primary-color,#03a9f4)',
-          'box-shadow:0 0 6px var(--primary-color,#03a9f4)',
-          'pointer-events:none',
-          'z-index:999998',
-          'opacity:0',
-          'transition:top 90ms cubic-bezier(0.2,0.7,0.3,1),opacity 90ms linear',
-        ].join(';');
-        root.appendChild(indicator);
-      } catch (e) {
-        indicator = null;
-      }
-      drag.indicator = indicator;
+      drag.active = true;
+      drag.dropIndex = drag.dragIndex;
+      drag.lastX = x;
+      drag.lastY = y;
 
+      // Hide the row itself so the gap preview has empty space to open into.
       try {
-        item.style.transition = 'opacity 120ms ease-out';
-        item.style.opacity = '0.25';
+        item.style.opacity = '0';
       } catch (e) {
         // ignore
       }
+      const transition = this._rowTransition();
+      for (let i = 0; i < drag.rows.length; i++) {
+        try {
+          drag.rows[i].el.style.transition = transition;
+        } catch (e) {
+          // ignore
+        }
+      }
+      this._setPointerStyle(true);
+      if (drag.pointerType === 'touch') this._haptic(10);
       // Any click that lands at the end of the drag is the drag, not a nav.
       this._swallowClickUntil = Date.now() + 600;
       this._moveDrag(x, y);
     },
 
-    _moveDrag: function (x, y) {
-      const drag = this._drag;
-      if (!drag || !drag.active) return;
-      drag.lastX = x;
-      drag.lastY = y;
-      if (drag.ghost) {
-        try {
-          drag.ghost.style.top = y - drag.offsetY + 'px';
-        } catch (e) {
-          // ignore
-        }
-      }
-      const target = this._insertionTarget(y);
-      drag.dropIndex = target.index;
-      if (drag.indicator) {
-        try {
-          if (target.rect) {
-            drag.indicator.style.top = target.top + 'px';
-            drag.indicator.style.left = target.rect.left + 'px';
-            drag.indicator.style.width = target.rect.width + 'px';
-            drag.indicator.style.opacity = '1';
-          } else {
-            drag.indicator.style.opacity = '0';
-          }
-        } catch (e) {
-          // ignore
-        }
-      }
-      this._autoScroll(y);
-    },
-
-    // Index in the list WITHOUT the dragged item, plus the line position.
-    _insertionTarget: function (y) {
-      const drag = this._drag;
+    // Geometry is captured once, in viewport space. Rows are never measured
+    // again mid-drag: the gap transforms above would corrupt their rects, and
+    // a cached snapshot keeps hit-testing stable while the list scrolls.
+    _measureRows: function (item) {
+      const list = this._list();
+      if (!list) return null;
       const items = this._items();
-      let index = 0;
-      let lineTop = 0;
-      let refRect = null;
-      let lastRect = null;
+      const rows = [];
+      let dragIndex = -1;
       for (let i = 0; i < items.length; i++) {
         const el = items[i];
-        if (drag && el === drag.item) continue;
         let rect = null;
         try {
           rect = el.getBoundingClientRect();
@@ -7728,22 +7688,376 @@
           rect = null;
         }
         if (!rect || !rect.height) continue;
-        if (!refRect) refRect = rect;
-        lastRect = rect;
-        if (y < rect.top + rect.height / 2) {
-          return { index: index, top: rect.top - 2, rect: rect };
-        }
-        index++;
+        if (el === item) dragIndex = rows.length;
+        rows.push({
+          el: el,
+          path: this._urlPath(el),
+          top: rect.top,
+          height: rect.height,
+          shift: 0,
+        });
       }
+      if (dragIndex < 0 || rows.length < 2) return null;
+
+      // Sidebar rows sit 40px tall with a 4px bottom margin, so the step
+      // between rows is their pitch, not their height.
+      const gaps = [];
+      for (let i = 1; i < rows.length; i++) {
+        const gap = rows[i].top - rows[i - 1].top;
+        if (gap > 0) gaps.push(gap);
+      }
+      gaps.sort(function (a, b) {
+        return a - b;
+      });
+      let slotPx = gaps.length ? gaps[Math.floor(gaps.length / 2)] : 0;
+      if (!(slotPx > 8)) slotPx = rows[dragIndex].height + 4;
       return {
-        index: index,
-        top: lastRect ? lastRect.bottom - 1 : 0,
-        rect: refRect,
+        rows: rows,
+        dragIndex: dragIndex,
+        slotPx: slotPx,
+        scrollTop: typeof list.scrollTop === 'number' ? list.scrollTop : 0,
       };
     },
 
+    /* ---------- lifted row ---------- */
+
+    // Home Assistant binds the row icon as a JS property (.icon / .path), so a
+    // cloneNode copy renders an empty icon. The icon is already painted, so
+    // read the path it uses and draw that; the clone is only the fallback.
+    _iconNode: function (iconEl, size) {
+      let tag = '';
+      try {
+        tag = ((iconEl.tagName || '') + '').toUpperCase();
+      } catch (e) {
+        tag = '';
+      }
+      try {
+        let svg = null;
+        if (tag === 'HA-ICON') {
+          const scope = iconEl.shadowRoot || iconEl;
+          svg = scope && typeof scope.querySelector === 'function'
+            ? scope.querySelector('ha-svg-icon')
+            : null;
+        } else if (tag === 'HA-SVG-ICON') {
+          svg = iconEl;
+        }
+        const path = svg ? svg.path : null;
+        if (path) {
+          const node = document.createElementNS(SIDEBAR_SVG_NS, 'svg');
+          node.setAttribute('viewBox', svg.viewBox || '0 0 24 24');
+          node.setAttribute('width', size);
+          node.setAttribute('height', size);
+          node.style.display = 'block';
+          const shape = document.createElementNS(SIDEBAR_SVG_NS, 'path');
+          shape.setAttribute('d', path);
+          shape.setAttribute('fill', 'currentColor');
+          node.appendChild(shape);
+          if (svg.secondaryPath) {
+            const secondary = document.createElementNS(SIDEBAR_SVG_NS, 'path');
+            secondary.setAttribute('d', svg.secondaryPath);
+            secondary.setAttribute('fill', 'currentColor');
+            secondary.setAttribute('opacity', '0.5');
+            node.appendChild(secondary);
+          }
+          return node;
+        }
+      } catch (e) {
+        // fall through to the clone
+      }
+
+      let clone = null;
+      try {
+        clone = iconEl.cloneNode(true);
+      } catch (e) {
+        clone = null;
+      }
+      if (!clone) return null;
+      try {
+        if (tag === 'HA-ICON') {
+          if ('icon' in clone) clone.icon = iconEl.icon;
+          if ('iconPath' in clone && iconEl.iconPath) clone.iconPath = iconEl.iconPath;
+        } else if (tag === 'HA-SVG-ICON') {
+          if ('path' in clone) clone.path = iconEl.path;
+          if ('viewBox' in clone) clone.viewBox = iconEl.viewBox;
+          if ('secondaryPath' in clone) clone.secondaryPath = iconEl.secondaryPath;
+        }
+        clone.style.width = size + 'px';
+        clone.style.height = size + 'px';
+        clone.style.setProperty('--mdc-icon-size', size + 'px');
+        clone.style.color = 'inherit';
+        clone.removeAttribute('slot');
+      } catch (e) {
+        // ignore
+      }
+      return clone;
+    },
+
+    _buildGhost: function (item, rect) {
+      let ghost = null;
+      try {
+        ghost = document.createElement('div');
+      } catch (e) {
+        return null;
+      }
+      ghost.setAttribute('data-ha-tweaks', 'sidebar-drag-ghost');
+      ghost.setAttribute('aria-hidden', 'true');
+      ghost.style.cssText = [
+        'position:fixed',
+        'left:0',
+        'top:0',
+        'width:' + rect.width + 'px',
+        'height:' + rect.height + 'px',
+        'box-sizing:border-box',
+        'margin:0',
+        'padding:0',
+        'border:0',
+        'border-radius:var(--ha-border-radius-sm,8px)',
+        'background-color:' + this._surfaceColor(),
+        'box-shadow:0 8px 20px rgba(0,0,0,0.28),0 2px 6px rgba(0,0,0,0.18)',
+        'pointer-events:none',
+        'overflow:hidden',
+        'z-index:2147483000',
+        'will-change:transform',
+        'transform:translate3d(' + rect.left + 'px,' + rect.top + 'px,0)',
+      ].join(';');
+
+      const iconEl = item.querySelector('[slot="start"]');
+      let iconRect = null;
+      if (iconEl) {
+        try {
+          iconRect = iconEl.getBoundingClientRect();
+        } catch (e) {
+          iconRect = null;
+        }
+      }
+      if (iconRect && iconRect.width > 1) {
+        const holder = document.createElement('span');
+        holder.style.cssText = [
+          'position:absolute',
+          'left:' + (iconRect.left - rect.left) + 'px',
+          'top:' + (iconRect.top - rect.top) + 'px',
+          'width:' + iconRect.width + 'px',
+          'height:' + iconRect.height + 'px',
+          'display:flex',
+          'align-items:center',
+          'justify-content:center',
+          'color:' + this._computed(iconEl, 'color'),
+          'pointer-events:none',
+        ].join(';');
+        const iconNode = this._iconNode(iconEl, Math.round(iconRect.width));
+        if (iconNode) holder.appendChild(iconNode);
+        ghost.appendChild(holder);
+      }
+
+      const textEl =
+        item.querySelector('.item-text') || item.querySelector('[slot="headline"]');
+      let textRect = null;
+      if (textEl) {
+        try {
+          textRect = textEl.getBoundingClientRect();
+        } catch (e) {
+          textRect = null;
+        }
+      }
+      // The sidebar hides labels in the collapsed rail; the ghost must not
+      // invent one the real row does not show.
+      const textVisible =
+        textRect &&
+        textRect.width > 4 &&
+        parseFloat(this._computed(textEl, 'opacity') || '1') > 0.05;
+      if (textVisible) {
+        const label = document.createElement('span');
+        const textLeft = textRect.left - rect.left;
+        const textRight = Math.max(
+          6,
+          rect.left + rect.width - (textRect.left + textRect.width)
+        );
+        label.style.cssText = [
+          'position:absolute',
+          'left:' + textLeft + 'px',
+          'right:' + textRight + 'px',
+          'top:0',
+          'bottom:0',
+          'display:flex',
+          'align-items:center',
+          'margin:0',
+          'overflow:hidden',
+          'white-space:nowrap',
+          'text-overflow:ellipsis',
+          'color:' + this._computed(textEl, 'color'),
+          'font-family:' + this._computed(textEl, 'fontFamily'),
+          'font-size:' + this._computed(textEl, 'fontSize'),
+          'font-weight:' + this._computed(textEl, 'fontWeight'),
+          'letter-spacing:' + this._computed(textEl, 'letterSpacing'),
+          'line-height:' + this._computed(textEl, 'lineHeight'),
+        ].join(';');
+        label.textContent = (textEl.textContent || '').trim();
+        ghost.appendChild(label);
+      }
+
+      try {
+        document.body.appendChild(ghost);
+      } catch (e) {
+        return null;
+      }
+      return ghost;
+    },
+
+    // Step out from the sidebar until a real painted background is found, so
+    // the lifted row matches the theme instead of a hardcoded dark colour.
+    _surfaceColor: function () {
+      let el = this._sidebar();
+      for (let i = 0; el && i < 8; i++) {
+        const color = this._computed(el, 'backgroundColor');
+        if (this._isPainted(color)) return color;
+        let parent = el.parentElement;
+        if (!parent && typeof el.getRootNode === 'function') {
+          const rootNode = el.getRootNode();
+          parent = rootNode && rootNode.host ? rootNode.host : null;
+        }
+        el = parent;
+      }
+      const fallback = this._resolveColor('var(--card-background-color, #1c1c1c)');
+      return this._isPainted(fallback) ? fallback : '#1c1c1c';
+    },
+
+    _isPainted: function (color) {
+      if (!color) return false;
+      const value = String(color).replace(/\s+/g, '');
+      if (!value || value === 'transparent') return false;
+      if (value.indexOf('rgba(') === 0 && /,0\)$/.test(value)) return false;
+      return true;
+    },
+
+    _computed: function (el, prop) {
+      try {
+        if (!el || !window.getComputedStyle) return '';
+        return window.getComputedStyle(el)[prop] || '';
+      } catch (e) {
+        return '';
+      }
+    },
+
+    _resolveColor: function (value) {
+      let probe = null;
+      try {
+        probe = document.createElement('span');
+        probe.style.cssText =
+          'position:absolute;left:-10000px;top:0;visibility:hidden;color:' + value;
+        document.body.appendChild(probe);
+        return window.getComputedStyle(probe).color || '';
+      } catch (e) {
+        return '';
+      } finally {
+        try {
+          if (probe && probe.parentNode) probe.parentNode.removeChild(probe);
+        } catch (e) {
+          // ignore
+        }
+      }
+    },
+
+    /* ---------- movement ---------- */
+
+    _moveDrag: function (x, y) {
+      const drag = this._drag;
+      if (!drag || !drag.active) return;
+      drag.lastX = x;
+      drag.lastY = y;
+      this._syncVisuals(drag);
+      this._autoScroll(y);
+    },
+
+    _syncVisuals: function (drag) {
+      if (!drag || !drag.active) return;
+      if (drag.ghost) {
+        const left = this._clampGhostX(drag.lastX || 0, drag);
+        const top = (drag.lastY || 0) - drag.grabOffsetY;
+        drag.ghostX = left;
+        drag.ghostY = top;
+        try {
+          drag.ghost.style.transform =
+            'translate3d(' + left + 'px,' + top + 'px,0)';
+        } catch (e) {
+          // ignore
+        }
+      }
+      const next = this._insertionIndex(drag.lastY || 0);
+      if (next !== drag.dropIndex) {
+        drag.dropIndex = next;
+        this._applyGap(next);
+      }
+    },
+
+    _clampGhostX: function (x, drag) {
+      let left = x - drag.grabOffsetX;
+      try {
+        const sidebar = this._sidebar();
+        if (sidebar) {
+          const rect = sidebar.getBoundingClientRect();
+          const min = rect.left - 4;
+          const max = rect.right - drag.originRect.width + 4;
+          if (left < min) left = min;
+          if (left > max) left = max;
+        }
+      } catch (e) {
+        // ignore
+      }
+      return left;
+    },
+
+    // Index in the list WITHOUT the dragged row, i.e. where it would be
+    // inserted right now.
+    _insertionIndex: function (y) {
+      const drag = this._drag;
+      if (!drag || !drag.rows) return 0;
+      const delta = this._scrollDelta(drag);
+      let index = 0;
+      for (let i = 0; i < drag.rows.length; i++) {
+        if (i === drag.dragIndex) continue;
+        const row = drag.rows[i];
+        const top = row.top - delta;
+        if (y < top + row.height / 2) return index;
+        index++;
+      }
+      return index;
+    },
+
+    _scrollDelta: function (drag) {
+      const list = this._list();
+      if (!list || !drag) return 0;
+      const now = typeof list.scrollTop === 'number' ? list.scrollTop : 0;
+      const then = typeof drag.scrollTop === 'number' ? drag.scrollTop : 0;
+      return now - then;
+    },
+
+    // The rows between the old and the new slot slide by one pitch, which
+    // opens a real hole where the item will land.
+    _applyGap: function (dropIndex) {
+      const drag = this._drag;
+      if (!drag || !drag.rows) return;
+      const from = drag.dragIndex;
+      const slot = drag.slotPx;
+      for (let i = 0; i < drag.rows.length; i++) {
+        const row = drag.rows[i];
+        let shift = 0;
+        if (i < from) shift = i < dropIndex ? 0 : slot;
+        else if (i > from) shift = i - 1 < dropIndex ? -slot : 0;
+        if (row.shift === shift) continue;
+        row.shift = shift;
+        try {
+          row.el.style.transform = shift
+            ? 'translate3d(0,' + shift + 'px,0)'
+            : '';
+        } catch (e) {
+          // ignore
+        }
+      }
+    },
+
     _autoScroll: function (y) {
-      const self = this;
+      const drag = this._drag;
+      if (!drag || !drag.active) return;
       const list = this._list();
       if (!list) return;
       let rect = null;
@@ -7753,31 +8067,41 @@
         return;
       }
       let dir = 0;
+      let strength = 0;
       if (rect.height > 0 && list.scrollHeight > list.clientHeight + 4) {
-        if (y < rect.top + SIDEBAR_AUTOSCROLL_EDGE_PX) dir = -1;
-        else if (y > rect.bottom - SIDEBAR_AUTOSCROLL_EDGE_PX) dir = 1;
+        const edge = SIDEBAR_AUTOSCROLL_EDGE_PX;
+        if (y < rect.top + edge) {
+          dir = -1;
+          strength = (rect.top + edge - y) / edge;
+        } else if (y > rect.bottom - edge) {
+          dir = 1;
+          strength = (y - (rect.bottom - edge)) / edge;
+        }
       }
-      if (dir === 0) {
+      if (!dir) {
+        drag.scrollDir = 0;
         this._stopAutoScroll();
         return;
       }
+      drag.scrollDir = dir;
+      drag.scrollStrength = Math.max(0, Math.min(1, strength));
       if (this._scrollFrame !== null) return;
+      const self = this;
       const step = function () {
         self._scrollFrame = null;
-        const drag = self._drag;
-        if (!drag || !drag.active) return;
+        const active = self._drag;
+        if (!active || !active.active || !active.scrollDir) return;
         const el = self._list();
         if (!el) return;
+        const amount =
+          SIDEBAR_AUTOSCROLL_MIN_PX +
+          Math.round(
+            active.scrollStrength *
+              (SIDEBAR_AUTOSCROLL_MAX_PX - SIDEBAR_AUTOSCROLL_MIN_PX)
+          );
         const before = el.scrollTop;
-        el.scrollTop = before + dir * SIDEBAR_AUTOSCROLL_STEP_PX;
-        if (el.scrollTop !== before) {
-          // Keep the ghost and line in step while the list moves under them.
-          try {
-            self._moveDrag(drag.lastX || 0, drag.lastY || 0);
-          } catch (e) {
-            // ignore
-          }
-        }
+        el.scrollTop = before + active.scrollDir * amount;
+        if (el.scrollTop !== before) self._syncVisuals(active);
         self._scrollFrame = requestAnimationFrame(step);
       };
       this._scrollFrame = requestAnimationFrame(step);
@@ -7794,35 +8118,245 @@
       }
     },
 
+    /* ---------- drop ---------- */
+
     _finishDrag: function () {
       const drag = this._drag;
       if (!drag) return;
-      const items = this._items();
-      const order = [];
+      if (!drag.active || !drag.rows) {
+        this._cancelDrag();
+        return;
+      }
+      this._stopAutoScroll();
+      this._clearHoldTimer();
+      this._setPointerStyle(false);
+
+      const rows = drag.rows;
+      const from = drag.dragIndex;
+      const to = Math.max(0, Math.min(rows.length - 1, drag.dropIndex));
       let draggedPath = '';
-      for (let i = 0; i < items.length; i++) {
-        const p = this._urlPath(items[i]);
-        if (!p) continue;
-        if (items[i] === drag.item) {
-          draggedPath = p;
+      const order = [];
+      for (let i = 0; i < rows.length; i++) {
+        if (i === from) {
+          draggedPath = rows[i].path;
           continue;
         }
-        order.push(p);
+        if (rows[i].path) order.push(rows[i].path);
       }
-      if (draggedPath) {
-        let at = typeof drag.dropIndex === 'number' ? drag.dropIndex : order.length;
-        if (at < 0) at = 0;
-        if (at > order.length) at = order.length;
-        order.splice(at, 0, draggedPath);
+      // From here on the drag is no longer cancellable.
+      this._drag = null;
+      if (!draggedPath || !order.length) {
+        this._releaseRows(drag);
+        this._returnGhost(drag);
+        return;
       }
-      this._cleanupDrag();
-      if (!draggedPath || !order.length) return;
+
+      const changed = to !== from;
+      const at = Math.max(0, Math.min(order.length, to));
+      order.splice(at, 0, draggedPath);
+
+      const delta = this._scrollDelta(drag);
+      let gapTop = drag.originRect.top;
+      if (rows[at]) gapTop = rows[at].top - delta;
+      else if (rows.length) gapTop = rows[rows.length - 1].top + drag.slotPx - delta;
+
+      this._settleGhost(drag, drag.originRect.left, gapTop);
+      if (!changed) {
+        // Nothing to save and no re-render coming: put the rows back now.
+        this._cleanupRows(drag);
+        return;
+      }
       this._saveOrder(order);
+      this._pendingDrop = drag;
+      this._reconcileAfterDrop(drag, order);
     },
 
-    _cancelDrag: function () {
-      this._cleanupDrag();
+    _settleGhost: function (drag, left, top) {
+      const ghost = drag.ghost;
+      if (!ghost) return;
+      try {
+        ghost.style.transition = this._motionOff()
+          ? 'opacity 1ms linear'
+          : 'transform ' + SIDEBAR_RETURN_MS +
+            'ms cubic-bezier(0.2,0.7,0.3,1),opacity ' + SIDEBAR_RETURN_MS +
+            'ms linear';
+        ghost.style.transform = 'translate3d(' + left + 'px,' + top + 'px,0)';
+        ghost.style.opacity = '0';
+      } catch (e) {
+        // ignore
+      }
+      const delay = SIDEBAR_RETURN_MS + 60;
+      drag.ghostTimer = setTimeout(function () {
+        try {
+          if (ghost.parentNode) ghost.parentNode.removeChild(ghost);
+        } catch (e) {
+          // ignore
+        }
+      }, delay);
     },
+
+    // Keep the committed layout on screen until Home Assistant has rendered
+    // the saved order, then release the inline styles. Without this the list
+    // flashes the old order between the drop and the re-render.
+    _reconcileAfterDrop: function (drag, order) {
+      const self = this;
+      const started = Date.now();
+      const finish = function () {
+        if (drag.reconcileFrame !== null) {
+          try {
+            cancelAnimationFrame(drag.reconcileFrame);
+          } catch (e) {
+            // ignore
+          }
+          drag.reconcileFrame = null;
+        }
+        if (self._pendingDrop === drag) self._pendingDrop = null;
+        self._cleanupRows(drag);
+      };
+      const tick = function () {
+        drag.reconcileFrame = null;
+        const live = [];
+        const items = self._items();
+        for (let i = 0; i < items.length; i++) {
+          const path = self._urlPath(items[i]);
+          if (path) live.push(path);
+        }
+        if (live.join('\u0000') === order.join('\u0000')) {
+          finish();
+          return;
+        }
+        if (Date.now() - started > SIDEBAR_SETTLE_MS) {
+          finish();
+          return;
+        }
+        drag.reconcileFrame = requestAnimationFrame(tick);
+      };
+      drag.reconcileFrame = requestAnimationFrame(tick);
+    },
+
+    _cleanupRows: function (drag) {
+      if (!drag || !drag.rows) return;
+      for (let i = 0; i < drag.rows.length; i++) {
+        const el = drag.rows[i].el;
+        if (!el || !el.style) continue;
+        try {
+          el.style.transform = '';
+          el.style.transition = '';
+          el.style.opacity = '';
+        } catch (e) {
+          // ignore
+        }
+      }
+      // After a re-render Lit may have reused this node for another panel.
+      if (drag.item && drag.item.style) {
+        try {
+          drag.item.style.opacity = '';
+          drag.item.style.transform = '';
+          drag.item.style.transition = '';
+        } catch (e) {
+          // ignore
+        }
+      }
+    },
+
+    _flushPendingDrop: function () {
+      const drag = this._pendingDrop;
+      if (!drag) return;
+      this._pendingDrop = null;
+      if (drag.reconcileFrame !== null) {
+        try {
+          cancelAnimationFrame(drag.reconcileFrame);
+        } catch (e) {
+          // ignore
+        }
+        drag.reconcileFrame = null;
+      }
+      this._cleanupRows(drag);
+    },
+
+    /* ---------- cancel ---------- */
+
+    _cancelDrag: function () {
+      const drag = this._drag;
+      this._drag = null;
+      this._clearHoldTimer();
+      this._stopAutoScroll();
+      this._setPointerStyle(false);
+      if (!drag) return;
+      if (drag.active && drag.rows) {
+        this._releaseRows(drag);
+      } else {
+        this._cleanupRows(drag);
+      }
+      this._returnGhost(drag);
+    },
+
+    _releaseRows: function (drag) {
+      if (!drag || !drag.rows) return;
+      const motion = !this._motionOff();
+      const transition = motion
+        ? 'transform ' + SIDEBAR_RETURN_MS + 'ms cubic-bezier(0.2,0.7,0.3,1)'
+        : 'none';
+      for (let i = 0; i < drag.rows.length; i++) {
+        const el = drag.rows[i].el;
+        if (!el || !el.style) continue;
+        try {
+          el.style.transition = transition;
+          el.style.transform = '';
+          el.style.opacity = '';
+        } catch (e) {
+          // ignore
+        }
+      }
+      if (drag.item && drag.item.style) {
+        try {
+          drag.item.style.opacity = '';
+        } catch (e) {
+          // ignore
+        }
+      }
+      setTimeout(function () {
+        for (let i = 0; i < drag.rows.length; i++) {
+          const el = drag.rows[i].el;
+          if (!el || !el.style) continue;
+          try {
+            el.style.transition = '';
+            el.style.transform = '';
+          } catch (e) {
+            // ignore
+          }
+        }
+      }, SIDEBAR_RETURN_MS + 80);
+    },
+
+    _returnGhost: function (drag) {
+      const ghost = drag && drag.ghost;
+      if (!ghost) return;
+      const rect = drag.originRect;
+      try {
+        if (rect) {
+          ghost.style.transition = this._motionOff()
+            ? 'opacity 1ms linear'
+            : 'transform ' + SIDEBAR_RETURN_MS +
+              'ms cubic-bezier(0.2,0.7,0.3,1),opacity ' + SIDEBAR_RETURN_MS +
+              'ms linear';
+          ghost.style.transform =
+            'translate3d(' + rect.left + 'px,' + rect.top + 'px,0)';
+        }
+        ghost.style.opacity = '0';
+      } catch (e) {
+        // ignore
+      }
+      setTimeout(function () {
+        try {
+          if (ghost.parentNode) ghost.parentNode.removeChild(ghost);
+        } catch (e) {
+          // ignore
+        }
+      }, rect ? SIDEBAR_RETURN_MS + 60 : 0);
+    },
+
+    /* ---------- helpers ---------- */
 
     _clearHoldTimer: function () {
       if (this._holdTimer) {
@@ -7835,35 +8369,60 @@
       }
     },
 
-    _cleanupDrag: function () {
-      const drag = this._drag;
-      this._clearHoldTimer();
-      this._stopAutoScroll();
-      if (drag) {
-        try {
-          if (drag.ghost && drag.ghost.parentNode) {
-            drag.ghost.parentNode.removeChild(drag.ghost);
-          }
-        } catch (e) {
-          // ignore
-        }
-        try {
-          if (drag.indicator && drag.indicator.parentNode) {
-            drag.indicator.parentNode.removeChild(drag.indicator);
-          }
-        } catch (e) {
-          // ignore
-        }
-        try {
-          if (drag.item) {
-            drag.item.style.opacity = '';
-            drag.item.style.transition = '';
-          }
-        } catch (e) {
-          // ignore
-        }
+    _motionOff: function () {
+      try {
+        return !!(
+          window.matchMedia &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        );
+      } catch (e) {
+        return false;
       }
-      this._drag = null;
+    },
+
+    _rowTransition: function () {
+      if (this._motionOff()) return 'none';
+      return (
+        'transform ' +
+        SIDEBAR_SHIFT_MS +
+        'ms cubic-bezier(0.22,0.61,0.36,1)'
+      );
+    },
+
+    // Sidebar rows are links, so they carry their own pointer cursor. A class
+    // plus one rule is the only way the whole drag reads as "grabbing".
+    _setPointerStyle: function (on) {
+      try {
+        const root = document.documentElement;
+        const body = document.body;
+        if (on) {
+          this._prevUserSelect = (body && body.style.userSelect) || '';
+          if (body) body.style.userSelect = 'none';
+          if (!document.getElementById('ha-tweaks-drag-cursor')) {
+            const style = document.createElement('style');
+            style.id = 'ha-tweaks-drag-cursor';
+            style.textContent =
+              'html.ha-tweaks-dragging,html.ha-tweaks-dragging *{cursor:grabbing !important;}';
+            (document.head || root).appendChild(style);
+          }
+          root.classList.add('ha-tweaks-dragging');
+        } else {
+          root.classList.remove('ha-tweaks-dragging');
+          if (body) body.style.userSelect = this._prevUserSelect || '';
+        }
+      } catch (e) {
+        // ignore
+      }
+    },
+
+    _haptic: function (ms) {
+      try {
+        if (navigator && typeof navigator.vibrate === 'function') {
+          navigator.vibrate(ms);
+        }
+      } catch (e) {
+        // ignore
+      }
     },
 
     /* ---------- persistence ---------- */
