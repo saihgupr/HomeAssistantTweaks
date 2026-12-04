@@ -29,6 +29,8 @@ Press **`T`** anywhere in Home Assistant to open settings. Every toggle applies 
 
 ![Stepping back through earlier saves in the automation editor](assets/version-history.gif)
 
+**On Docker.** Home Assistant Container has no Supervisor to discover the add-on. Open settings by pressing `T` anywhere in Home Assistant (or run `HATweaks.openSettings()` in the browser console), type `version` in the search box, click the blue **Docker users** link under **Version history in editors**, enter the address, such as `http://192.168.1.5:8099`, and press Enter. On Home Assistant OS you can leave the link alone. Version Control has to allowlist the Home Assistant origin (`HAVC_ALLOWED_ORIGINS`), and if Home Assistant is served over HTTPS that URL has to be HTTPS too. Browsing history works for every user: non-admins can step through versions and preview them in the editor, but restoring is admin-only.
+
 ### Collapsed editor by default
 Instead of one long scrolling page, automations open with all blocks collapsed. A toolbar button collapses or expands everything at once for the whole editor.
 

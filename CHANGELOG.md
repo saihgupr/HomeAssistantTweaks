@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.22.31] - 2026-12-04
+
+### Changed
+- The Docker URL setting is now a small blue **Docker users** link at the end of the Version history description. Clicking it opens the URL field in place, and Add-on users never see it or lose any row space to it.
+
+## [1.22.30] - 2026-12-04
+
+### Fixed
+- Opening an automation or script's editor from its entity popup (right arrow, or **Edit** in the row menu) now dismisses the popup first. Before, the editor loaded underneath and the popup stayed on top of it.
+
+## [1.22.29] - 2026-12-04
+
+### Changed
+- **Docker URL setting is a dropdown.** The Version history row now offers **Add-on (default)** or **Docker URL** instead of always showing a URL field and a Save button. Picking Docker reveals one small field that saves on Enter or when you leave it, and the allowlist hint only appears then.
+
+## [1.22.28] - 2026-12-03
+
+### Added
+- **Open at Then do.** A new switch scrolls an automation's editor straight to its Then do actions as soon as it opens, so the When and And if blocks no longer push the actions below the fold. The new-automation page is left alone, and scrolling by hand while the page settles stops it.
+
 ## [1.22.27] - 2026-12-01
 
 ### Added

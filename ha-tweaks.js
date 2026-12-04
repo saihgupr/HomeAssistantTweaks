@@ -23,7 +23,7 @@
   // wins and the duplicate exits before registering listeners.
   if (window.HATweaks && window.HATweaks._loaded) return;
 
-  const HA_TWEAKS_VERSION = '1.22.27';
+  const HA_TWEAKS_VERSION = '1.22.31';
   const CONFIG_KEY = 'ha_tweaks_config';
   // Pre-1.9.0 keys: read once as fallback so existing users keep their toggles.
   const LEGACY_CONFIG_KEY = 'ha_mods_config';
@@ -2349,8 +2349,9 @@
       } catch (e) {
         // ignore
       }
-      // The popup stays where it is: the confirmation lives in the top layer
-      // above it, so closing it would only add a navigation race.
+      // Delete keeps the popup where it is: the confirmation lives in the top
+      // layer above it, so closing it would only add a navigation race. Edit
+      // closes it in _openEditor before the URL changes.
       this.closeAll();
       if (itemId === 'edit') {
         this._openEditor(entityId, configId);
@@ -2362,11 +2363,81 @@
       this._showDeleteConfirm(entityId, friendlyName, configId);
     },
 
+    // ha-more-info-dialog is rendered inside one of the app's shadow roots,
+    // so a plain document lookup misses it. Walk open roots until it shows up.
+    _findMoreInfoDialog: function () {
+      function find(root) {
+        if (!root) return null;
+        let direct = null;
+        try {
+          direct = root.querySelector('ha-more-info-dialog');
+        } catch (e) {
+          direct = null;
+        }
+        if (direct) return direct;
+        let nodes = [];
+        try {
+          nodes = root.querySelectorAll('*');
+        } catch (e) {
+          nodes = [];
+        }
+        for (let i = 0; i < nodes.length; i++) {
+          const node = nodes[i];
+          if (!node || !node.shadowRoot) continue;
+          const hit = find(node.shadowRoot);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      try {
+        return find(document);
+      } catch (e) {
+        return null;
+      }
+    },
+
+    // An in-place navigation does not tear down the modal entity popup, so it
+    // would sit on top of the editor it just opened. Close it the same way
+    // Home Assistant's own Edit menu item does. The URL check comes first:
+    // HA mirrors the open popup into the query string, and by the time the
+    // editor path is pushed that marker is gone.
+    _closeMoreInfoDialog: function () {
+      let open = false;
+      try {
+        open = !!new URLSearchParams(window.location.search).get(
+          'more-info-entity-id'
+        );
+      } catch (e) {
+        open = false;
+      }
+      if (!open) return false;
+      const dialog = this._findMoreInfoDialog();
+      if (!dialog) return false;
+      try {
+        if (typeof dialog.closeDialog === 'function') {
+          dialog.closeDialog();
+          return true;
+        }
+      } catch (e) {
+        // fall through to the open flag
+      }
+      try {
+        if ('_open' in dialog) {
+          dialog._open = false;
+          return true;
+        }
+      } catch (e) {
+        // nothing else to try
+      }
+      return false;
+    },
+
     // Edit action shared by the context menu and the arrow keys. Navigates in
     // place so the page does not reload.
     _openEditor: function (entityId, configId) {
       if (!configId) return false;
       const path = '/config/' + this._domainFor(entityId) + '/edit/' + configId;
+      this._closeMoreInfoDialog();
       try {
         history.pushState(null, '', path);
         window.dispatchEvent(
@@ -5817,6 +5888,313 @@
   };
 
   /* ================================================================
+   * Tweak: Open automations at "Then do"
+   * - An existing automation's edit page lands on its actions instead of
+   *   the When / And if blocks at the top.
+   * - The scroll is retried briefly while the editor finishes mounting, and
+   *   a wheel or touch scroll in that window cancels the rest.
+   * ================================================================ */
+  const ScrollToActionsTweak = {
+    id: 'scroll-to-actions',
+    name: 'Open at Then do',
+    description: 'Opening an automation scrolls to its Then do actions.',
+    newIn: '1.22.28',
+    defaultEnabled: true,
+
+    _activePath: null,
+    _pollTimer: null,
+    _retryTimers: [],
+    _cancelled: false,
+    _done: false,
+    _onUserScroll: null,
+
+    init: function () {
+      this._retryTimers = [];
+      this._onUserScroll = null;
+      this._cancelled = false;
+      this._done = false;
+      this._activePath = null;
+      this.onNavigate(window.location.pathname);
+    },
+
+    destroy: function () {
+      this._stop();
+      this._activePath = null;
+    },
+
+    onNavigate: function (path) {
+      const currentPath =
+        typeof path === 'string' ? path : window.location.pathname;
+      if (currentPath !== this._activePath) {
+        this._activePath = currentPath;
+        this._cancelled = false;
+        this._done = false;
+        this._stop();
+      }
+      if (!this._isEditRoute(currentPath)) {
+        this._stop();
+        return;
+      }
+      this._startWatch();
+    },
+
+    // /config/automation/edit/<id> only: a new automation still opens at
+    // When, where the trigger picker is the point of the page.
+    _isEditRoute: function (path) {
+      let p = String(path || '');
+      try {
+        const q = p.indexOf('?');
+        if (q >= 0) p = p.slice(0, q);
+        const h = p.indexOf('#');
+        if (h >= 0) p = p.slice(0, h);
+        p = p.replace(/\/+$/, '');
+      } catch (e) {
+        // use the raw path
+      }
+      if (!/^\/config\/automation\/edit\/[^/]+$/.test(p)) return false;
+      return !/\/new$/.test(p);
+    },
+
+    _startWatch: function () {
+      // One jump per editor: a repeat location-changed for the same path
+      // (a query change, for example) must not pull the page back down.
+      if (this._pollTimer || this._done) return;
+      const self = this;
+      // The editor mounts asynchronously, so keep trying until the actions
+      // section is there and scrolled to. 6s covers a slow Companion App
+      // start without scanning the tree any longer than needed.
+      const started = Date.now();
+      // Watch for a wheel or touch scroll from the start: if the user is
+      // already scrolling while the editor mounts, the jump is dropped.
+      this._listenForUserScroll();
+      this._pollTimer = setInterval(function () {
+        try {
+          self._tick();
+        } catch (e) {
+          // ignore
+        }
+        if (Date.now() - started > 6000) self._clearPoll();
+      }, 150);
+      this._tick();
+    },
+
+    _clearPoll: function () {
+      if (this._pollTimer) {
+        clearInterval(this._pollTimer);
+        this._pollTimer = null;
+      }
+      if (!this._retryTimers.length) this._removeUserScrollListener();
+    },
+
+    _tick: function () {
+      if (this._cancelled) {
+        this._clearPoll();
+        return;
+      }
+      if (!this._scrollToActions()) return;
+      this._done = true;
+      this._clearPoll();
+      this._scheduleScroll();
+    },
+
+    _findManualEditor: function (outer) {
+      const scope = (outer && outer.shadowRoot) || outer || document;
+      return querySelectorDeep(
+        'manual-automation-editor, blueprint-automation-editor',
+        scope
+      );
+    },
+
+    _isYamlMode: function (outer, manual) {
+      try {
+        if (outer && outer.mode === 'yaml') return true;
+      } catch (e) {
+        // ignore
+      }
+      if (!manual) {
+        const scope = (outer && outer.shadowRoot) || outer || document;
+        return !!querySelectorDeep('ha-yaml-editor', scope);
+      }
+      return false;
+    },
+
+    _scheduleScroll: function () {
+      const self = this;
+      this._listenForUserScroll();
+      [150, 400, 800].forEach(function (delay) {
+        const timer = setTimeout(function () {
+          try {
+            if (!self._cancelled) self._scrollToActions();
+          } catch (e) {
+            // ignore
+          }
+          self._forgetTimer(timer);
+        }, delay);
+        self._retryTimers.push(timer);
+      });
+    },
+
+    _forgetTimer: function (timer) {
+      const idx = this._retryTimers.indexOf(timer);
+      if (idx >= 0) this._retryTimers.splice(idx, 1);
+      if (!this._retryTimers.length) this._removeUserScrollListener();
+    },
+
+    _listenForUserScroll: function () {
+      if (this._onUserScroll) return;
+      const self = this;
+      this._onUserScroll = function () {
+        self._abort();
+      };
+      try {
+        window.addEventListener('wheel', this._onUserScroll, {
+          capture: true,
+          passive: true,
+        });
+        window.addEventListener('touchmove', this._onUserScroll, {
+          capture: true,
+          passive: true,
+        });
+      } catch (e) {
+        // ignore
+      }
+    },
+
+    _removeUserScrollListener: function () {
+      if (!this._onUserScroll) return;
+      try {
+        window.removeEventListener('wheel', this._onUserScroll, {
+          capture: true,
+        });
+        window.removeEventListener('touchmove', this._onUserScroll, {
+          capture: true,
+        });
+      } catch (e) {
+        // ignore
+      }
+      this._onUserScroll = null;
+    },
+
+    _cancelRetries: function () {
+      this._retryTimers.forEach(function (timer) {
+        clearTimeout(timer);
+      });
+      this._retryTimers = [];
+      this._removeUserScrollListener();
+    },
+
+    _scrollToActions: function () {
+      const outer = querySelectorDeep('ha-automation-editor');
+      const manual = this._findManualEditor(outer);
+      if (!manual || this._isYamlMode(outer, manual)) return false;
+      const target = this._findActionsSection(manual);
+      if (!target) return false;
+      const container = this._scrollContainerFor(target);
+      if (!container) {
+        try {
+          target.scrollIntoView({ block: 'start', inline: 'nearest' });
+          return true;
+        } catch (e) {
+          return false;
+        }
+      }
+      let delta = 0;
+      try {
+        delta =
+          target.getBoundingClientRect().top -
+          container.getBoundingClientRect().top;
+      } catch (e) {
+        return false;
+      }
+      const next = Math.max(0, container.scrollTop + delta);
+      if (Math.abs(next - container.scrollTop) >= 2) {
+        try {
+          container.scrollTop = next;
+        } catch (e) {
+          return false;
+        }
+      }
+      return true;
+    },
+
+    // The editor renders a "Then do" header above the action list and links
+    // the two with aria-labelledby, so target the header: scrolling the list
+    // itself would leave the title just above the visible area. Nested
+    // Choose / If branches render their own action lists inside the first
+    // one, always later in document order.
+    _findActionsSection: function (manual) {
+      const scope = manual.shadowRoot || manual;
+      const lists = querySelectorAllDeep('ha-automation-action', scope);
+      const list = lists && lists.length ? lists[0] : null;
+      if (list) return this._headerFor(list) || list;
+      const rows = querySelectorAllDeep('ha-automation-action-row', scope);
+      if (rows && rows.length) return rows[0];
+      return null;
+    },
+
+    _headerFor: function (list) {
+      try {
+        const id = list.getAttribute
+          ? list.getAttribute('aria-labelledby')
+          : null;
+        if (!id) return null;
+        const root = list.getRootNode ? list.getRootNode() : null;
+        const heading =
+          root && root.getElementById ? root.getElementById(id) : null;
+        if (!heading) return null;
+        // The header row, so its spacing comes along with the title.
+        return (heading.closest && heading.closest('.header')) || heading;
+      } catch (e) {
+        return null;
+      }
+    },
+
+    // Nearest scrolling ancestor, crossing shadow boundaries. Walking
+    // outward keeps the scroll on the editor's own pane instead of the
+    // page, and getBoundingClientRect pairs up across shadow roots.
+    _scrollContainerFor: function (target) {
+      let node = this._parentOf(target);
+      while (node && node !== document.body && node !== document.documentElement) {
+        let style = null;
+        try {
+          style = window.getComputedStyle(node);
+        } catch (e) {
+          style = null;
+        }
+        const overflowY = style ? style.overflowY : '';
+        const scrolls =
+          overflowY === 'auto' ||
+          overflowY === 'scroll' ||
+          overflowY === 'overlay';
+        if (scrolls && node.scrollHeight > node.clientHeight + 4) return node;
+        node = this._parentOf(node);
+      }
+      return null;
+    },
+
+    _parentOf: function (node) {
+      if (!node) return null;
+      if (node.parentElement) return node.parentElement;
+      try {
+        const root = node.getRootNode ? node.getRootNode() : null;
+        return root && root.host ? root.host : null;
+      } catch (e) {
+        return null;
+      }
+    },
+
+    _abort: function () {
+      this._cancelled = true;
+      this._stop();
+    },
+
+    _stop: function () {
+      this._clearPoll();
+      this._cancelRetries();
+    },
+  };
+
+  /* ================================================================
    * Tweak: Inline editor title rename
    * - Click the automation/script name in the editor header and edit it
    *   in place, like a normal text field. Enter or blur commits, Escape
@@ -8575,6 +8953,7 @@
     'editor-row-context-menu': 'mdi:form-select',
     'dashboard-empty-menu': 'mdi:view-dashboard',
     'auto-collapse-editor': 'mdi:arrow-collapse-all',
+    'scroll-to-actions': 'mdi:arrow-down-bold',
     'editor-version-history': 'mdi:history',
     'inline-title-rename': 'mdi:rename-box',
     'right-click-hold': 'mdi:mouse-right-click',
@@ -9289,10 +9668,15 @@
       return wrap;
     },
 
-    _makeVcUrlField: function () {
+    // Docker installs reach Version Control directly instead of through
+    // Supervisor ingress. That is the minority case, so the description keeps
+    // a small "Docker users" link and the URL field only appears when it is
+    // asked for. Enter or leaving the field saves.
+    _makeVcUrlField: function (supporting) {
+      const self = this;
       const wrap = document.createElement('div');
       wrap.setAttribute('data-ha-tweaks', 'settings-vc-url');
-      wrap.style.cssText = 'margin-top:8px;display:block;';
+      wrap.style.cssText = 'display:none;margin-top:6px;';
 
       const line = document.createElement('div');
       line.style.cssText = 'display:flex;align-items:center;gap:6px;';
@@ -9300,12 +9684,13 @@
       const input = document.createElement('input');
       input.type = 'url';
       input.value = VcClient.directUrl();
-      input.placeholder = 'Docker URL, e.g. http://192.168.1.5:8099';
+      input.placeholder = 'http://192.168.1.5:8099';
       input.setAttribute('aria-label', 'Version Control URL');
       input.style.cssText = [
         'flex:1 1 auto',
         'min-width:0',
-        'height:32px',
+        'max-width:280px',
+        'height:30px',
         'padding:0 8px',
         'box-sizing:border-box',
         'border:1px solid var(--ha-color-border-neutral-quiet,var(--divider-color,#e0e0e0))',
@@ -9317,53 +9702,121 @@
         'outline:none',
       ].join(';');
 
-      const save = document.createElement('button');
-      save.type = 'button';
-      save.textContent = 'Save';
-      save.style.cssText = [
-        'flex:0 0 auto',
-        'height:32px',
-        'padding:0 12px',
-        'border:0',
-        'border-radius:6px',
-        'background:var(--primary-color,#03a9f4)',
-        'color:var(--white-color,#ffffff)',
-        'font-family:inherit',
-        'font-size:12px',
-        'font-weight:600',
-        'cursor:pointer',
-      ].join(';');
-      save.addEventListener('click', function (ev) {
-        ev.stopPropagation();
-        VcClient.setDirectUrl(input.value);
-        input.value = VcClient.directUrl();
-        save.textContent = 'Saved';
-        setTimeout(function () {
-          save.textContent = 'Save';
-        }, 1500);
-      });
+      const status = document.createElement('span');
+      status.setAttribute('aria-live', 'polite');
+      status.style.cssText =
+        'flex:0 0 auto;font-size:11px;' +
+        'color:var(--secondary-text-color,#727272);';
 
-      const note = document.createElement('div');
-      note.style.cssText =
+      const hint = document.createElement('div');
+      hint.style.cssText =
         'margin-top:4px;font-size:11px;line-height:1.35;' +
         'color:var(--secondary-text-color,#727272);';
-      note.textContent =
-        'Leave empty to use the add-on. Docker: add this Home Assistant ' +
-        'origin to HAVC_ALLOWED_ORIGINS; if HA is on HTTPS, HAVC must be too.';
+      hint.textContent =
+        'Add this origin to HAVC_ALLOWED_ORIGINS; use HTTPS if HA does.';
+
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.setAttribute('data-ha-tweaks', 'settings-vc-docker-toggle');
+      toggle.textContent = 'Docker users';
+      toggle.style.cssText = [
+        'display:inline-flex',
+        'align-items:center',
+        'gap:1px',
+        'margin:0 0 0 4px',
+        'padding:0',
+        'border:0',
+        'background:none',
+        'color:var(--primary-color,#03a9f4)',
+        'font-family:inherit',
+        'font-size:12px',
+        'line-height:16px',
+        'font-weight:500',
+        'vertical-align:baseline',
+        'cursor:pointer',
+        'outline:none',
+      ].join(';');
+
+      const chevron = document.createElement('ha-icon');
+      chevron.setAttribute('icon', 'mdi:chevron-down');
+      chevron.setAttribute('aria-hidden', 'true');
+      chevron.style.cssText =
+        '--mdc-icon-size:14px;width:14px;height:14px;' +
+        'transition:transform 120ms ease-in-out;';
+      toggle.appendChild(chevron);
+
+      let statusTimer = null;
+      function flashSaved() {
+        status.textContent = 'Saved';
+        if (statusTimer) clearTimeout(statusTimer);
+        statusTimer = setTimeout(function () {
+          status.textContent = '';
+        }, 1500);
+      }
+
+      function commit() {
+        const typed = input.value.trim();
+        if (typed === VcClient.directUrl()) return;
+        VcClient.setDirectUrl(typed);
+        input.value = VcClient.directUrl();
+        flashSaved();
+      }
+
+      function setOpen(open, focus) {
+        self._vcDockerOpen = !!open;
+        wrap.style.display = open ? 'block' : 'none';
+        toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        toggle.title = open ? 'Hide Docker settings' : 'Set a Docker URL';
+        chevron.style.transform = open ? 'rotate(180deg)' : '';
+        if (open && focus) {
+          try {
+            input.focus();
+          } catch (e) {
+            // focus is a nicety, not a requirement
+          }
+        }
+      }
+
+      toggle.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        ev.preventDefault();
+        setOpen(wrap.style.display === 'none', true);
+      });
+      toggle.addEventListener('mousedown', function (ev) {
+        ev.stopPropagation();
+      });
+
+      input.addEventListener('keydown', function (ev) {
+        ev.stopPropagation();
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          commit();
+        }
+      });
+      input.addEventListener('blur', commit);
 
       line.appendChild(input);
-      line.appendChild(save);
+      line.appendChild(status);
       wrap.appendChild(line);
-      wrap.appendChild(note);
+      wrap.appendChild(hint);
       wrap.addEventListener('click', function (ev) {
         ev.stopPropagation();
       });
       wrap.addEventListener('mousedown', function (ev) {
         ev.stopPropagation();
       });
-      input.addEventListener('keydown', function (ev) {
-        ev.stopPropagation();
-      });
+
+      if (supporting) {
+        // The link finishes the description sentence and has to wrap with it,
+        // so this row gives up the two-line clamp.
+        supporting.style.display = 'block';
+        supporting.style.overflow = 'visible';
+        supporting.style.webkitLineClamp = 'unset';
+        supporting.appendChild(document.createTextNode(' '));
+        supporting.appendChild(toggle);
+      }
+
+      setOpen(!!input.value || !!self._vcDockerOpen, false);
       return wrap;
     },
 
@@ -9547,7 +10000,7 @@
         text.appendChild(self._makeVcNote());
       }
       if (entry.group === 'tweak' && entry.id === 'editor-version-history') {
-        text.appendChild(self._makeVcUrlField());
+        text.appendChild(self._makeVcUrlField(supporting));
       }
       row.appendChild(text);
 
@@ -12718,6 +13171,7 @@
   TweakRegistry.register(ArrowKeysTweak);
   TweakRegistry.register(EditorRowContextMenuTweak);
   TweakRegistry.register(AutoCollapseEditorTweak);
+  TweakRegistry.register(ScrollToActionsTweak);
   TweakRegistry.register(InlineTitleRenameTweak);
   TweakRegistry.register(DashboardEmptyMenuTweak);
   TweakRegistry.register(RightClickHoldTweak);
