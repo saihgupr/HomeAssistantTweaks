@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.22.33] - 2026-12-04
+
+### Fixed
+- The **Docker users** chevron drops back to the text line while the field is open, instead of riding high above the label once flipped.
+
+## [1.22.32] - 2026-12-04
+
+### Fixed
+- The chevron next to the **Docker users** link sits level with the label instead of hanging below it.
+
 ## [1.22.31] - 2026-12-04
 
 ### Changed

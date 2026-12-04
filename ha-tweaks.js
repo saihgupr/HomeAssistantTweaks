@@ -23,7 +23,7 @@
   // wins and the duplicate exits before registering listeners.
   if (window.HATweaks && window.HATweaks._loaded) return;
 
-  const HA_TWEAKS_VERSION = '1.22.31';
+  const HA_TWEAKS_VERSION = '1.22.33';
   const CONFIG_KEY = 'ha_tweaks_config';
   // Pre-1.9.0 keys: read once as fallback so existing users keep their toggles.
   const LEGACY_CONFIG_KEY = 'ha_mods_config';
@@ -9740,7 +9740,10 @@
       const chevron = document.createElement('ha-icon');
       chevron.setAttribute('icon', 'mdi:chevron-down');
       chevron.setAttribute('aria-hidden', 'true');
+      // The glyph reads low inside its inline box, so nudge it up to sit
+      // level with the label.
       chevron.style.cssText =
+        'position:relative;top:-2px;' +
         '--mdc-icon-size:14px;width:14px;height:14px;' +
         'transition:transform 120ms ease-in-out;';
       toggle.appendChild(chevron);
@@ -9768,6 +9771,9 @@
         toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
         toggle.title = open ? 'Hide Docker settings' : 'Set a Docker URL';
         chevron.style.transform = open ? 'rotate(180deg)' : '';
+        // Flipped, the same nudge reads too high, so it drops back to the
+        // text line while the field is open.
+        chevron.style.top = open ? '0px' : '-2px';
         if (open && focus) {
           try {
             input.focus();
