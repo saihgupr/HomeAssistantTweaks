@@ -46,6 +46,9 @@ Right-click any dashboard card, badge, or tile to trigger its hold action at onc
 
 ![Right-clicking a dashboard card to trigger its hold action immediately](assets/hold-action.gif)
 
+### Escape leaves dashboard edit mode
+While editing a dashboard, press `Esc` to leave edit mode, the same as clicking **Done**. Open dialogs, dropdown and tweak menus, and text fields keep Escape for themselves, so closing the card editor does not also drop you out of editing.
+
 ### Drag-to-reorder sidebar
 Drag sidebar items into the order you want. The order saves to Home Assistant's own sidebar storage, so it syncs per user across desktop and mobile.
 

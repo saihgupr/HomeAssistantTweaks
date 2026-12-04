@@ -23,7 +23,7 @@
   // wins and the duplicate exits before registering listeners.
   if (window.HATweaks && window.HATweaks._loaded) return;
 
-  const HA_TWEAKS_VERSION = '1.22.33';
+  const HA_TWEAKS_VERSION = '1.22.34';
   const CONFIG_KEY = 'ha_tweaks_config';
   // Pre-1.9.0 keys: read once as fallback so existing users keep their toggles.
   const LEGACY_CONFIG_KEY = 'ha_mods_config';
@@ -4832,7 +4832,13 @@
 
       this._onKeyDown = function (ev) {
         try {
-          if (ev && ev.key === 'Escape') self.closeAll();
+          if (!ev || ev.key !== 'Escape') return;
+          if (self._menuEl || self._backdropEl) {
+            // Escape belongs to the open menu: keep it from also leaving
+            // dashboard edit mode behind it.
+            if (ev.cancelable) ev.preventDefault();
+          }
+          self.closeAll();
         } catch (e) {
           // ignore
         }
@@ -7815,7 +7821,12 @@
       };
       this._onKeyDown = function (ev) {
         try {
-          if (ev && ev.key === 'Escape' && self._drag) self._cancelDrag();
+          if (ev && ev.key === 'Escape' && self._drag) {
+            // Escape belongs to the drag: keep it from also leaving
+            // dashboard edit mode behind it.
+            if (ev.cancelable) ev.preventDefault();
+            self._cancelDrag();
+          }
         } catch (e) {
           // ignore
         }
@@ -8962,6 +8973,7 @@
     'sidebar-drag': 'mdi:drag',
     'marketplace-sidebar': 'mdi:store',
     'arrow-keys': 'mdi:keyboard-outline',
+    'escape-exits-edit-mode': 'mdi:keyboard-esc',
   };
 
   const MENU_ITEM_ICONS = {
@@ -9338,7 +9350,12 @@
 
       this._onKeyDown = function (ev) {
         try {
-          if (ev && ev.key === 'Escape') self.close();
+          if (ev && ev.key === 'Escape') {
+            // Escape belongs to the panel: keep it from also leaving
+            // dashboard edit mode behind it.
+            if (ev.cancelable) ev.preventDefault();
+            self.close();
+          }
         } catch (e) {
           // ignore
         }
@@ -13172,6 +13189,223 @@
     },
   };
 
+  /* ================================================================
+   * Esc leaves Lovelace edit mode
+   * - While a dashboard is in edit mode, Escape does what the Done
+   *   button does: it leaves edit mode and drops the undo history.
+   * - Only when nothing else owns the key. Open dialogs (card editor,
+   *   more-info, quick bar, confirmations), dropdown menus, our own
+   *   menus and settings panel, an active sidebar drag, and text fields
+   *   keep Escape for themselves, so closing one of them never leaves
+   *   edit mode as well.
+   * - Exits through Home Assistant's own exit-edit-mode button (the Done
+   *   button), and falls back to lovelace.setEditMode(false) when a build
+   *   renders edit mode without it.
+   * ================================================================ */
+  const EscapeExitsEditModeTweak = {
+    id: 'escape-exits-edit-mode',
+    name: 'Esc leaves dashboard edit mode',
+    description: 'Press Escape while editing a dashboard instead of Done.',
+    newIn: '1.22.34',
+    defaultEnabled: true,
+
+    _onKeyDown: null,
+    _ownOverlays:
+      '[data-ha-tweaks="settings-dialog"],[data-ha-tweaks="automation-menu"],' +
+      '[data-ha-tweaks="editor-row-menu"],[data-ha-tweaks="dashboard-empty-menu"],' +
+      '[data-ha-tweaks="delete-dialog"]',
+    _overlayTags:
+      'ha-dialog,ha-adaptive-dialog,ha-more-info-dialog,ha-quick-bar,' +
+      'ha-dropdown,ha-menu,mwc-menu',
+
+    init: function () {
+      const self = this;
+      this._onKeyDown = function (ev) {
+        try {
+          self._handleKeyDown(ev);
+        } catch (e) {
+          // never take Escape away from the rest of the page
+        }
+      };
+      // Capture: this runs before Home Assistant's own dialogs and menus
+      // handle the key, so the checks below still see them open.
+      window.addEventListener('keydown', this._onKeyDown, { capture: true });
+    },
+
+    destroy: function () {
+      if (this._onKeyDown) {
+        window.removeEventListener('keydown', this._onKeyDown, {
+          capture: true,
+        });
+        this._onKeyDown = null;
+      }
+    },
+
+    _handleKeyDown: function (ev) {
+      if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing) return;
+      if (ev.key !== 'Escape' && ev.key !== 'Esc') return;
+      if (ev.shiftKey || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+
+      const root = this._findEditingRoot();
+      if (!root) return;
+
+      const path =
+        typeof ev.composedPath === 'function' ? ev.composedPath() : [ev.target];
+      if (this._keepsEscape(path, path[0] || ev.target)) return;
+      if (this._keyBelongsToOverlay()) return;
+
+      if (!this._exitEditMode(root)) return;
+
+      try {
+        if (ev.cancelable) ev.preventDefault();
+      } catch (e) {
+        // ignore
+      }
+    },
+
+    // Anything already using Escape keeps it: open dialogs and menus, the
+    // settings panel, our own menus, and the sidebar drag. Tweak 1 marks the
+    // key handled itself; the rest are caught here while they are still open
+    // (window capture runs first) or through their own preventDefault.
+    _keyBelongsToOverlay: function () {
+      try {
+        if (SettingsModal._open) return true;
+      } catch (e) {
+        // ignore
+      }
+      try {
+        if (SidebarDragTweak._drag) return true;
+      } catch (e) {
+        // ignore
+      }
+      try {
+        if (document.querySelector(this._ownOverlays)) return true;
+      } catch (e) {
+        // ignore
+      }
+      const overlayTags = this._overlayTags;
+      let found = [];
+      try {
+        found = querySelectorAllDeep(overlayTags) || [];
+      } catch (e) {
+        found = [];
+      }
+      for (let j = 0; j < found.length; j++) {
+        try {
+          if (found[j].open === true) return true;
+        } catch (e) {
+          // next element
+        }
+      }
+      return false;
+    },
+
+    _keepsEscape: function (path, target) {
+      try {
+        if (target && target.isContentEditable) return true;
+      } catch (e) {
+        // ignore
+      }
+      for (let i = 0; i < (path || []).length; i++) {
+        const el = path[i];
+        if (!el || typeof el !== 'object') continue;
+        let tag = '';
+        try {
+          tag = String(el.tagName || '').toUpperCase();
+        } catch (e) {
+          tag = '';
+        }
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          tag === 'OPTION' ||
+          tag.indexOf('DIALOG') >= 0 ||
+          tag.indexOf('MENU') >= 0 ||
+          tag.indexOf('DROPDOWN') >= 0 ||
+          tag.indexOf('POPUP') >= 0 ||
+          tag === 'HA-QUICK-BAR' ||
+          tag === 'HA-MORE-INFO' ||
+          tag === 'MORE-INFO-CONTENT'
+        ) {
+          return true;
+        }
+        try {
+          if (el.getAttribute && el.getAttribute('data-ha-tweaks')) return true;
+        } catch (e) {
+          // ignore
+        }
+        try {
+          if (el.isContentEditable) return true;
+        } catch (e) {
+          // ignore
+        }
+      }
+      return false;
+    },
+
+    _isEditing: function (root) {
+      try {
+        if (root.lovelace && root.lovelace.editMode === true) return true;
+      } catch (e) {
+        // ignore
+      }
+      // Older/newer builds may keep edit mode elsewhere; the Done button is
+      // the one thing edit mode always renders.
+      try {
+        return !!(
+          root.shadowRoot && root.shadowRoot.querySelector('.exit-edit-mode')
+        );
+      } catch (e) {
+        return false;
+      }
+    },
+
+    _findEditingRoot: function () {
+      try {
+        const direct = document.querySelector('hui-root');
+        if (direct && this._isEditing(direct)) return direct;
+      } catch (e) {
+        // ignore
+      }
+      let roots = [];
+      try {
+        roots = querySelectorAllDeep('hui-root') || [];
+      } catch (e) {
+        roots = [];
+      }
+      for (let i = 0; i < roots.length; i++) {
+        if (this._isEditing(roots[i])) return roots[i];
+      }
+      return null;
+    },
+
+    _exitEditMode: function (root) {
+      // The Done button is Home Assistant's own exit: it leaves edit mode and
+      // clears the undo history, and it has kept this class across releases.
+      try {
+        const button =
+          root.shadowRoot && root.shadowRoot.querySelector('.exit-edit-mode');
+        if (button && typeof button.click === 'function') {
+          button.click();
+          return true;
+        }
+      } catch (e) {
+        // fall through to the API
+      }
+      try {
+        const lovelace = root.lovelace;
+        if (lovelace && typeof lovelace.setEditMode === 'function') {
+          lovelace.setEditMode(false);
+          return true;
+        }
+      } catch (e) {
+        // ignore
+      }
+      return false;
+    },
+  };
+
   /* ---------- boot ---------- */
   TweakRegistry.register(AutomationContextMenuTweak);
   TweakRegistry.register(ArrowKeysTweak);
@@ -13186,6 +13420,7 @@
   TweakRegistry.register(SidebarDragTweak);
   TweakRegistry.register(MarketplaceSidebarTweak);
   TweakRegistry.register(EditorVersionHistoryTweak);
+  TweakRegistry.register(EscapeExitsEditModeTweak);
 
   window.addEventListener('location-changed', handleRouteChange);
   window.addEventListener('popstate', handleRouteChange);
