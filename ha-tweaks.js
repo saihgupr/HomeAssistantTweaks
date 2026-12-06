@@ -14,6 +14,7 @@
  *   5. Editor row context menu (right-click a trigger/condition/action row)
  *   6. Chips: show after active for (Mushroom chips-card `for:` gating)
  *   7. Drag sidebar items to reorder them (mouse drag / touch hold)
+ *   8. Chips: disable from the edit-mode "..." menu
  */
 
 (() => {
@@ -23,7 +24,7 @@
   // wins and the duplicate exits before registering listeners.
   if (window.HATweaks && window.HATweaks._loaded) return;
 
-  const HA_TWEAKS_VERSION = '1.22.34';
+  const HA_TWEAKS_VERSION = '1.23.4';
   const CONFIG_KEY = 'ha_tweaks_config';
   // Pre-1.9.0 keys: read once as fallback so existing users keep their toggles.
   const LEGACY_CONFIG_KEY = 'ha_mods_config';
@@ -7540,6 +7541,506 @@
   };
 
   /* ================================================================
+   * Tweak: disable a Mushroom chip from its "..." menu
+   * ================================================================
+   * Adds "Disable chip" to the menu behind a chip's "..." button in
+   * dashboard edit mode. A disabled chip is greyed out and ignores
+   * taps, holds and hover, while its dashboard config (YAML) is left
+   * alone. The entry becomes "Enable chip" so it can be brought back.
+   *
+   * The menu belongs to Home Assistant's hui-badge-edit-mode and its
+   * items sit in that element's shadow root. The entry is added on the
+   * capture-phase click on the "..." trigger, just before HA opens the
+   * menu, and re-added every time the menu opens.
+   *
+   * Disabled chips are remembered per dashboard view as the chip's
+   * position among the chips in the view. Reordering chips moves a
+   * disabled state with the position, not the chip, so a reshuffle is
+   * the one thing that can make it land elsewhere.
+   * ================================================================ */
+  const ChipDisableMenuTweak = {
+    id: 'chip-disable-menu',
+    name: 'Chips: disable from the ... menu',
+    newIn: '1.23.0',
+    description:
+      "Adds Disable chip to a chip's ... menu. It greys out and stops responding; its code stays.",
+    defaultEnabled: true,
+
+    _configKey: 'chip-disable-menu.map',
+    _itemAttr: 'data-ha-tweaks-chip-disable',
+    _disabledAttr: 'data-ha-tweaks-chip-disabled',
+    _onClick: null,
+    _onMutate: null,
+    _observer: null,
+    _debounceTimer: null,
+    _retryTimer: null,
+    _retryDelays: [250, 750, 1500, 3000, 6000],
+    _styles: null,
+
+    init: function () {
+      const self = this;
+      try {
+        this._styles = new WeakMap();
+      } catch (e) {
+        this._styles = null;
+      }
+      this._onClick = function (ev) {
+        try {
+          self._handleClick(ev);
+        } catch (e) {
+          console.warn(LOG_TAG, 'chip disable menu failed', e);
+        }
+      };
+      window.addEventListener('click', this._onClick, { capture: true });
+
+      // Chips are rebuilt on dashboard edits and navigation, so saved
+      // states are re-applied after DOM changes, like the chip tweak.
+      this._onMutate = function () {
+        try {
+          if (self._debounceTimer) clearTimeout(self._debounceTimer);
+        } catch (e) {
+          // ignore
+        }
+        self._debounceTimer = setTimeout(function () {
+          self._debounceTimer = null;
+          try {
+            self.applyAll();
+          } catch (e) {
+            // never break the frontend for a chip scan
+          }
+        }, 150);
+      };
+      try {
+        this._observer = new MutationObserver(this._onMutate);
+        this._observer.observe(document, { childList: true, subtree: true });
+      } catch (e) {
+        this._observer = null;
+      }
+      this.applyAll();
+      this._scheduleRetries();
+    },
+
+    destroy: function () {
+      if (this._onClick) {
+        window.removeEventListener('click', this._onClick, { capture: true });
+        this._onClick = null;
+      }
+      if (this._observer) {
+        try {
+          this._observer.disconnect();
+        } catch (e) {
+          // ignore
+        }
+        this._observer = null;
+      }
+      if (this._debounceTimer) {
+        clearTimeout(this._debounceTimer);
+        this._debounceTimer = null;
+      }
+      this._onMutate = null;
+      this._cancelRetries();
+      this._removeItems();
+      this._restoreAll();
+    },
+
+    onNavigate: function () {
+      this.applyAll();
+      this._scheduleRetries();
+    },
+
+    // Chips are rendered after the first scan on a page load, and their
+    // shadow root changes are invisible to the document observer. A short
+    // burst of retries applies the saved states as soon as they show up.
+    _scheduleRetries: function () {
+      const self = this;
+      this._cancelRetries();
+      let step = 0;
+      const tick = function () {
+        self._retryTimer = null;
+        try {
+          self.applyAll();
+        } catch (e) {
+          // ignore
+        }
+        step++;
+        if (step < self._retryDelays.length) {
+          self._retryTimer = setTimeout(tick, self._retryDelays[step]);
+        }
+      };
+      this._retryTimer = setTimeout(tick, this._retryDelays[0]);
+    },
+
+    _cancelRetries: function () {
+      if (this._retryTimer) {
+        clearTimeout(this._retryTimer);
+        this._retryTimer = null;
+      }
+    },
+
+    _viewKey: function () {
+      try {
+        const path = String(window.location.pathname || '/');
+        return path.replace(/\/+$/, '') || '/';
+      } catch (e) {
+        return '/';
+      }
+    },
+
+    _readMap: function () {
+      try {
+        const cfg = loadConfig();
+        const map = cfg ? cfg[this._configKey] : null;
+        if (!map || typeof map !== 'object' || Array.isArray(map)) return {};
+        return map;
+      } catch (e) {
+        return {};
+      }
+    },
+
+    _entries: function () {
+      const out = [];
+      try {
+        const raw = this._readMap()[this._viewKey()];
+        if (!Array.isArray(raw)) return out;
+        for (let i = 0; i < raw.length; i++) {
+          const v = raw[i];
+          if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+          const n = Number(v.i);
+          out.push({
+            i: isFinite(n) && n >= 0 ? n : -1,
+            k: typeof v.k === 'string' ? v.k : '',
+          });
+        }
+      } catch (e) {
+        // ignore
+      }
+      return out;
+    },
+
+    // What a chip is remembered by: the label Home Assistant gives it
+    // (the entity name on built-in chips), else the text it renders.
+    _badgeKey: function (badge) {
+      try {
+        const labelled = querySelectorAllDeep('[aria-label]', badge);
+        for (let i = 0; i < labelled.length; i++) {
+          const el = labelled[i];
+          const label = el && el.getAttribute ? el.getAttribute('aria-label') : '';
+          if (label && label.trim()) return 'a:' + label.trim();
+        }
+        let text = '';
+        const collect = function (root) {
+          let kids = [];
+          try {
+            kids = root.querySelectorAll ? root.querySelectorAll('*') : [];
+          } catch (e) {
+            kids = [];
+          }
+          for (let i = 0; i < kids.length; i++) {
+            if (kids[i].shadowRoot) collect(kids[i].shadowRoot);
+          }
+          try {
+            if (root.textContent) text += ' ' + root.textContent;
+          } catch (e) {
+            // ignore
+          }
+        };
+        collect(badge);
+        text = text.replace(/\s+/g, ' ').trim().slice(0, 80);
+        return text ? 't:' + text : '';
+      } catch (e) {
+        return '';
+      }
+    },
+
+    // Which chips on screen are off: saved chips are matched by key
+    // first, and by position only when the key has no match.
+    _disabledFlags: function (list) {
+      const flags = [];
+      for (let i = 0; i < list.length; i++) flags.push(false);
+      const entries = this._entries();
+      if (!entries.length) return flags;
+      const keys = [];
+      for (let i = 0; i < list.length; i++) keys.push(this._badgeKey(list[i]));
+      const used = [];
+      for (let i = 0; i < list.length; i++) used.push(false);
+      for (let e = 0; e < entries.length; e++) {
+        const entry = entries[e];
+        let match = -1;
+        if (entry.k) {
+          for (let i = 0; i < keys.length; i++) {
+            if (!used[i] && keys[i] === entry.k) {
+              match = i;
+              break;
+            }
+          }
+        }
+        if (
+          match < 0 &&
+          !entry.k &&
+          entry.i >= 0 &&
+          entry.i < list.length &&
+          !used[entry.i]
+        ) {
+          match = entry.i;
+        }
+        if (match >= 0) {
+          flags[match] = true;
+          used[match] = true;
+        }
+      }
+      return flags;
+    },
+
+    _setDisabledEntry: function (badge, off) {
+      try {
+        const list = this._visibleBadges();
+        const index = list.indexOf(badge);
+        if (index < 0) return;
+        const key = this._badgeKey(badge);
+        const map = this._readMap();
+        const view = this._viewKey();
+        const entries = this._entries().filter(function (entry) {
+          if (key && entry.k === key) return false;
+          return entry.i !== index;
+        });
+        if (off) entries.push({ i: index, k: key });
+        entries.sort(function (a, b) {
+          return a.i - b.i;
+        });
+        if (entries.length) map[view] = entries;
+        else delete map[view];
+        const cfg = loadConfig();
+        cfg[this._configKey] = map;
+        saveConfig(cfg);
+      } catch (e) {
+        console.warn(LOG_TAG, 'chip disable save failed', e);
+      }
+    },
+
+    // The chips of the view on screen, in the order they show.
+    _visibleBadges: function () {
+      try {
+        const found = querySelectorAllDeep('hui-badge');
+        for (let i = 0; i < found.length; i++) {
+          const el = found[i];
+          const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+          if (!rect || (rect.width <= 0 && rect.height <= 0)) continue;
+          const container = el.closest ? el.closest('.badges') : null;
+          if (!container) continue;
+          const all = Array.prototype.slice.call(
+            container.querySelectorAll('hui-badge')
+          );
+          return all.filter(function (badge) {
+            const r = badge.getBoundingClientRect
+              ? badge.getBoundingClientRect()
+              : null;
+            return !!r && (r.width > 0 || r.height > 0);
+          });
+        }
+      } catch (e) {
+        // ignore
+      }
+      return [];
+    },
+
+    _handleClick: function (ev) {
+      if (!ev || !ev.composedPath) return;
+      const path = ev.composedPath();
+      if (!path || !path.length) return;
+      let dd = null;
+      for (let i = 0; i < path.length; i++) {
+        const el = path[i];
+        if (!el || typeof el !== 'object' || !el.tagName) continue;
+        if (String(el.tagName).toUpperCase() === 'HA-DROPDOWN') {
+          dd = el;
+          break;
+        }
+      }
+      if (!dd) return;
+      let overlay = null;
+      try {
+        overlay = dd.closest('.badge-overlay');
+      } catch (e) {
+        overlay = null;
+      }
+      if (!overlay) return;
+      const wrapper = overlay.getRootNode ? overlay.getRootNode().host : null;
+      if (
+        !wrapper ||
+        String(wrapper.tagName || '').toUpperCase() !== 'HUI-BADGE-EDIT-MODE'
+      ) {
+        return;
+      }
+      const badge = wrapper.querySelector('hui-badge') || wrapper.firstElementChild;
+      if (!badge) return;
+      this._ensureItem(dd, badge);
+    },
+
+    _ensureItem: function (dd, badge) {
+      let item = null;
+      try {
+        item = dd.querySelector('[' + this._itemAttr + ']');
+      } catch (e) {
+        item = null;
+      }
+      const list = this._visibleBadges();
+      const index = list.indexOf(badge);
+      const off = index >= 0 && this._disabledFlags(list)[index];
+      if (!item) {
+        item = document.createElement('ha-dropdown-item');
+        item.setAttribute(this._itemAttr, '1');
+        item.setAttribute('value', 'ha-tweaks-chip-disable');
+        item.setAttribute('variant', 'default');
+        item.setAttribute('size', 'm');
+        item.setAttribute('role', 'menuitem');
+        item.setAttribute('tabindex', '-1');
+        const icon = document.createElement('ha-icon');
+        icon.setAttribute('slot', 'icon');
+        icon.style.cssText = '--mdc-icon-size:24px;color:inherit;';
+        const label = document.createElement('span');
+        label.setAttribute('data-ha-tweaks-chip-disable-label', '1');
+        item.appendChild(icon);
+        item.appendChild(label);
+        const self = this;
+        item.addEventListener('click', function (ev) {
+          try {
+            ev.preventDefault();
+            ev.stopPropagation();
+          } catch (e) {
+            // ignore
+          }
+          try {
+            self._toggle(badge);
+          } catch (e) {
+            console.warn(LOG_TAG, 'chip disable toggle failed', e);
+          }
+          try {
+            dd.open = false;
+            dd.removeAttribute('open');
+          } catch (e) {
+            // ignore
+          }
+        });
+        let anchor = null;
+        try {
+          const kids = Array.prototype.slice.call(dd.children);
+          for (let i = 0; i < kids.length; i++) {
+            const tag = String(kids[i].tagName || '').toUpperCase();
+            if (tag === 'WA-DIVIDER') {
+              anchor = kids[i];
+              break;
+            }
+          }
+          if (!anchor) {
+            for (let i = 0; i < kids.length; i++) {
+              if (
+                kids[i].getAttribute &&
+                kids[i].getAttribute('value') === 'delete'
+              ) {
+                anchor = kids[i];
+                break;
+              }
+            }
+          }
+        } catch (e) {
+          anchor = null;
+        }
+        try {
+          dd.insertBefore(item, anchor || null);
+        } catch (e) {
+          return;
+        }
+      }
+      try {
+        const label = item.querySelector('[data-ha-tweaks-chip-disable-label]');
+        if (label) label.textContent = off ? 'Enable chip' : 'Disable chip';
+        const icon = item.querySelector('ha-icon');
+        if (icon) icon.setAttribute('icon', off ? 'mdi:eye' : 'mdi:eye-off');
+      } catch (e) {
+        // ignore
+      }
+    },
+
+    _toggle: function (badge) {
+      const list = this._visibleBadges();
+      const index = list.indexOf(badge);
+      if (index < 0) return;
+      const off = this._disabledFlags(list)[index];
+      this._setDisabledEntry(badge, !off);
+      this.applyAll();
+    },
+
+    applyAll: function () {
+      const list = this._visibleBadges();
+      if (!list.length) return;
+      const flags = this._disabledFlags(list);
+      for (let i = 0; i < list.length; i++) {
+        this._setDisabled(list[i], flags[i]);
+      }
+    },
+
+    _setDisabled: function (badge, on) {
+      try {
+        const target = (badge.closest && badge.closest('hui-badge')) || badge;
+        if (!target) return;
+        if (on) {
+          if (!target.hasAttribute(this._disabledAttr) && this._styles) {
+            this._styles.set(target, {
+              filter: target.style.filter,
+              opacity: target.style.opacity,
+              pointerEvents: target.style.pointerEvents,
+            });
+          }
+          target.setAttribute(this._disabledAttr, '1');
+          target.setAttribute('aria-disabled', 'true');
+          target.style.filter = 'grayscale(1)';
+          target.style.opacity = '0.4';
+          target.style.pointerEvents = 'none';
+          return;
+        }
+        if (target.hasAttribute(this._disabledAttr)) this._restoreTarget(target);
+      } catch (e) {
+        // ignore
+      }
+    },
+
+    _restoreTarget: function (target) {
+      try {
+        let prev = null;
+        if (this._styles) prev = this._styles.get(target);
+        target.removeAttribute(this._disabledAttr);
+        target.removeAttribute('aria-disabled');
+        target.style.filter = prev ? prev.filter : '';
+        target.style.opacity = prev ? prev.opacity : '';
+        target.style.pointerEvents = prev ? prev.pointerEvents : '';
+        if (this._styles && prev) this._styles.delete(target);
+      } catch (e) {
+        // ignore
+      }
+    },
+
+    _restoreAll: function () {
+      try {
+        const targets = querySelectorAllDeep('[' + this._disabledAttr + ']');
+        for (let i = 0; i < targets.length; i++) this._restoreTarget(targets[i]);
+      } catch (e) {
+        // ignore
+      }
+    },
+
+    _removeItems: function () {
+      try {
+        const items = querySelectorAllDeep('[' + this._itemAttr + ']');
+        for (let i = 0; i < items.length; i++) {
+          if (items[i].parentNode) items[i].parentNode.removeChild(items[i]);
+        }
+      } catch (e) {
+        // ignore
+      }
+    },
+  };
+
+  /* ================================================================
    * Tweak: use the entity name you set on cards
    * - Home Assistant 2026.11 builds card titles from parts: the device
    *   name in front of the entity name. So renaming an entity to
@@ -8969,6 +9470,7 @@
     'inline-title-rename': 'mdi:rename-box',
     'right-click-hold': 'mdi:mouse-right-click',
     'chip-active-for': 'mdi:mushroom',
+    'chip-disable-menu': 'mdi:eye-off-outline',
     'entity-name-on-cards': 'mdi:card-text-outline',
     'sidebar-drag': 'mdi:drag',
     'marketplace-sidebar': 'mdi:store',
@@ -13416,6 +13918,7 @@
   TweakRegistry.register(DashboardEmptyMenuTweak);
   TweakRegistry.register(RightClickHoldTweak);
   TweakRegistry.register(ChipActiveForTweak);
+  TweakRegistry.register(ChipDisableMenuTweak);
   TweakRegistry.register(CardEntityNameTweak);
   TweakRegistry.register(SidebarDragTweak);
   TweakRegistry.register(MarketplaceSidebarTweak);

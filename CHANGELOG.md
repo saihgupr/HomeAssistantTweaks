@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.23.4] - 2026-12-06
+
+### Fixed
+- Disabling a chip that is hidden by a visibility condition no longer greys a different chip after a reload.
+
+## [1.23.3] - 2026-12-06
+
+### Fixed
+- A disabled chip stays the same chip after a reload. The state is remembered by the chip's label (the entity name on built-in chips), so it no longer lands on a different chip when the row re-renders.
+
+## [1.23.2] - 2026-12-06
+
+### Fixed
+- Disabled chips stay greyed after a page reload. The saved state is re-applied as soon as the chips render, instead of only after the dashboard enters edit mode.
+
+## [1.23.1] - 2026-12-06
+
+### Fixed
+- **Disable chip** now appears on the `...` menu of every chip, not only Mushroom template chips. Built-in chips get it too, and the entry follows the chip's position in the row.
+
+## [1.23.0] - 2026-12-06
+
+### Added
+- **Disable a Mushroom chip from its `...` menu.** In dashboard edit mode, hover a Mushroom chip and open its `...` menu: **Disable chip** greys the chip out and stops its taps, holds and hover, and the entry turns into **Enable chip** to bring it back. The dashboard's own code is never touched, and the new switch for the tweak lives in settings (`T`).
+
 ## [1.22.34] - 2026-12-04
 
 ### Added
