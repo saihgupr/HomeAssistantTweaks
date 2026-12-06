@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.24.1] - 2026-12-06
+
+### Fixed
+- Pressing Done now hides a disabled chip right away. Home Assistant rebuilds the chip row inside a shadow root, so the plugin was not seeing that change until the next full page load.
+
+## [1.24.0] - 2026-12-06
+
+### Changed
+- A disabled chip is now hidden from the dashboard instead of only greyed out, so it takes no space and cannot be tapped. Edit mode still shows it greyed so the ... menu can bring it back.
+
 ## [1.23.4] - 2026-12-06
 
 ### Fixed

@@ -24,7 +24,7 @@
   // wins and the duplicate exits before registering listeners.
   if (window.HATweaks && window.HATweaks._loaded) return;
 
-  const HA_TWEAKS_VERSION = '1.23.4';
+  const HA_TWEAKS_VERSION = '1.24.1';
   const CONFIG_KEY = 'ha_tweaks_config';
   // Pre-1.9.0 keys: read once as fallback so existing users keep their toggles.
   const LEGACY_CONFIG_KEY = 'ha_mods_config';
@@ -7541,29 +7541,30 @@
   };
 
   /* ================================================================
-   * Tweak: disable a Mushroom chip from its "..." menu
+   * Tweak: disable a chip from its "..." menu
    * ================================================================
    * Adds "Disable chip" to the menu behind a chip's "..." button in
-   * dashboard edit mode. A disabled chip is greyed out and ignores
-   * taps, holds and hover, while its dashboard config (YAML) is left
-   * alone. The entry becomes "Enable chip" so it can be brought back.
+   * dashboard edit mode. A disabled chip is hidden on the dashboard
+   * itself (as if its badge were deleted) and ignores taps, holds and
+   * hover, while its dashboard config (YAML) is left alone. Edit mode
+   * still shows it greyed out, and the same entry ("Enable chip") can
+   * bring it back.
    *
    * The menu belongs to Home Assistant's hui-badge-edit-mode and its
    * items sit in that element's shadow root. The entry is added on the
    * capture-phase click on the "..." trigger, just before HA opens the
    * menu, and re-added every time the menu opens.
    *
-   * Disabled chips are remembered per dashboard view as the chip's
-   * position among the chips in the view. Reordering chips moves a
-   * disabled state with the position, not the chip, so a reshuffle is
-   * the one thing that can make it land elsewhere.
+   * Disabled chips are remembered per dashboard view by the label Home
+   * Assistant gives them (the entity name on built-in chips), so a
+   * reload or a reshuffle keeps the state on the right chip.
    * ================================================================ */
   const ChipDisableMenuTweak = {
     id: 'chip-disable-menu',
     name: 'Chips: disable from the ... menu',
     newIn: '1.23.0',
     description:
-      "Adds Disable chip to a chip's ... menu. It greys out and stops responding; its code stays.",
+      "Adds Disable chip to a chip's ... menu. It hides the chip and stops it responding; its code stays.",
     defaultEnabled: true,
 
     _configKey: 'chip-disable-menu.map',
@@ -7576,6 +7577,7 @@
     _retryTimer: null,
     _retryDelays: [250, 750, 1500, 3000, 6000],
     _styles: null,
+    _observedRoots: null,
 
     init: function () {
       const self = this;
@@ -7584,6 +7586,7 @@
       } catch (e) {
         this._styles = null;
       }
+      this._observedRoots = [];
       this._onClick = function (ev) {
         try {
           self._handleClick(ev);
@@ -7641,6 +7644,7 @@
       this._cancelRetries();
       this._removeItems();
       this._restoreAll();
+      this._observedRoots = null;
     },
 
     onNavigate: function () {
@@ -7827,6 +7831,12 @@
           if (!rect || (rect.width <= 0 && rect.height <= 0)) continue;
           const container = el.closest ? el.closest('.badges') : null;
           if (!container) continue;
+          // Home Assistant rebuilds the row inside hui-view-badges' shadow
+          // root, where the document observer cannot see it. Watch that
+          // root too so leaving edit mode (Done) re-applies right away.
+          this._watchRoot(
+            container.getRootNode ? container.getRootNode() : null
+          );
           const all = Array.prototype.slice.call(
             container.querySelectorAll('hui-badge')
           );
@@ -7841,6 +7851,18 @@
         // ignore
       }
       return [];
+    },
+
+    _watchRoot: function (root) {
+      if (!root || !this._observer || root.nodeType !== 11) return;
+      try {
+        if (!this._observedRoots) this._observedRoots = [];
+        if (this._observedRoots.indexOf(root) >= 0) return;
+        this._observedRoots.push(root);
+        this._observer.observe(root, { childList: true, subtree: true });
+      } catch (e) {
+        // ignore
+      }
     },
 
     _handleClick: function (ev) {
@@ -7984,18 +8006,28 @@
         const target = (badge.closest && badge.closest('hui-badge')) || badge;
         if (!target) return;
         if (on) {
+          let prev = null;
+          if (this._styles) prev = this._styles.get(target);
           if (!target.hasAttribute(this._disabledAttr) && this._styles) {
-            this._styles.set(target, {
+            prev = {
               filter: target.style.filter,
               opacity: target.style.opacity,
               pointerEvents: target.style.pointerEvents,
-            });
+              display: target.style.display,
+            };
+            this._styles.set(target, prev);
           }
           target.setAttribute(this._disabledAttr, '1');
           target.setAttribute('aria-disabled', 'true');
           target.style.filter = 'grayscale(1)';
           target.style.opacity = '0.4';
           target.style.pointerEvents = 'none';
+          // Edit mode keeps the chip in place (greyed) so the menu can
+          // bring it back. On the dashboard itself it is gone.
+          const editing = !!(
+            target.closest && target.closest('hui-badge-edit-mode')
+          );
+          target.style.display = editing ? (prev ? prev.display : '') : 'none';
           return;
         }
         if (target.hasAttribute(this._disabledAttr)) this._restoreTarget(target);
@@ -8013,6 +8045,7 @@
         target.style.filter = prev ? prev.filter : '';
         target.style.opacity = prev ? prev.opacity : '';
         target.style.pointerEvents = prev ? prev.pointerEvents : '';
+        target.style.display = prev ? prev.display : '';
         if (this._styles && prev) this._styles.delete(target);
       } catch (e) {
         // ignore
