@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.25.4] - 2026-12-08
+
+### Fixed
+- The **Copied to clipboard** toast now shows while the entity popup is open. Home Assistant's notification manager renders underneath the popup, which is modal, so the message never appeared. The popup gets its own copy of Home Assistant's toast, which opens above it.
+
+## [1.25.3] - 2026-12-08
+
+### Changed
+- The copy button's toast now reads **Copied to clipboard** instead of repeating the entity ID.
+
+## [1.25.2] - 2026-12-08
+
+### Changed
+- The copy button's icon is a tenth bigger, at 20px instead of 18px.
+
 ## [1.25.1] - 2026-12-08
 
 ### Fixed

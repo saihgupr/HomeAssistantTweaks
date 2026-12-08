@@ -24,7 +24,7 @@
   // wins and the duplicate exits before registering listeners.
   if (window.HATweaks && window.HATweaks._loaded) return;
 
-  const HA_TWEAKS_VERSION = '1.25.1';
+  const HA_TWEAKS_VERSION = '1.25.4';
   const CONFIG_KEY = 'ha_tweaks_config';
   // Pre-1.9.0 keys: read once as fallback so existing users keep their toggles.
   const LEGACY_CONFIG_KEY = 'ha_mods_config';
@@ -14019,6 +14019,42 @@
     }
   }
 
+  // The entity popup is modal, and Home Assistant's notification manager
+  // renders underneath it, so a hass-notification never shows while the
+  // popup is open. A toast of our own opens in the top layer above it, and
+  // it is the same component the app uses, so it looks and times out the
+  // same way.
+  function showPopupToast(host, message) {
+    try {
+      const toast = document.createElement('ha-toast');
+      if (typeof toast.show === 'function') {
+        toast.labelText = message;
+        toast.timeoutMs = 2500;
+        toast.addEventListener('toast-closed', function () {
+          if (toast.parentNode) toast.parentNode.removeChild(toast);
+        });
+        (host || document.body).appendChild(toast);
+        toast.show();
+        return true;
+      }
+    } catch (e) {
+      // fall through to the app's notification event
+    }
+    try {
+      const app = document.querySelector('home-assistant') || document.body;
+      app.dispatchEvent(
+        new CustomEvent('hass-notification', {
+          detail: { message: message },
+          bubbles: true,
+          composed: true,
+        })
+      );
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
   const CopyEntityIdTweak = {
     id: 'copy-entity-id',
     name: 'Copy entity ID in the popup',
@@ -14219,9 +14255,9 @@
         btn.setAttribute('data-ha-tweaks', 'copy-entity-id');
         btn.path = MDI_CONTENT_COPY;
         btn.label = 'Copy entity ID';
-        // A quarter smaller than the header's other icons, so it reads as a
-        // light extra beside the gear.
-        btn.style.setProperty('--mdc-icon-size', '18px');
+        // A touch smaller than the header's other icons (20px against 24px),
+        // so it reads as a light extra beside the gear.
+        btn.style.setProperty('--mdc-icon-size', '20px');
         btn.addEventListener('click', function (ev) {
           try {
             if (ev.preventDefault) ev.preventDefault();
@@ -14395,11 +14431,9 @@
         toast('No entity ID to copy');
         return;
       }
-      toast(
-        copyTextToClipboard(entityId, this._copyHost())
-          ? 'Copied ' + entityId
-          : 'Copy failed for ' + entityId
-      );
+      const host = this._copyHost();
+      const copied = copyTextToClipboard(entityId, host);
+      showPopupToast(host, copied ? 'Copied to clipboard' : 'Copy failed for ' + entityId);
     },
   };
 
