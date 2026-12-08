@@ -24,7 +24,7 @@
   // wins and the duplicate exits before registering listeners.
   if (window.HATweaks && window.HATweaks._loaded) return;
 
-  const HA_TWEAKS_VERSION = '1.25.0';
+  const HA_TWEAKS_VERSION = '1.25.1';
   const CONFIG_KEY = 'ha_tweaks_config';
   // Pre-1.9.0 keys: read once as fallback so existing users keep their toggles.
   const LEGACY_CONFIG_KEY = 'ha_mods_config';
@@ -13956,9 +13956,9 @@
 
   // Home Assistant on a plain HTTP address (for example
   // http://192.168.1.4:8123) is not a secure context, so navigator.clipboard
-  // is missing there. Fall back to the hidden textarea every browser copies
-  // from.
-  function copyTextToClipboard(text) {
+  // is missing there and a copy has to go through the browser's old copy
+  // command.
+  function copyTextToClipboard(text, host) {
     try {
       if (
         typeof navigator !== 'undefined' &&
@@ -13972,6 +13972,33 @@
       }
     } catch (e) {
       // fall through to the legacy path
+    }
+    // The entity popup is modal, which makes everything behind it inert: a
+    // hidden textarea down in the page cannot be focused, so the copy would
+    // quietly copy nothing. Select the text inside the popup instead, where
+    // a selection still works.
+    try {
+      if (host && host.parentNode) {
+        const span = document.createElement('span');
+        span.textContent = text;
+        span.style.cssText =
+          'position:fixed;top:0;left:0;opacity:0;pointer-events:none;';
+        host.appendChild(span);
+        const range = document.createRange();
+        range.selectNodeContents(span);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        const copied =
+          typeof document.execCommand === 'function'
+            ? document.execCommand('copy')
+            : false;
+        selection.removeAllRanges();
+        span.remove();
+        if (copied) return true;
+      }
+    } catch (e) {
+      // fall through to the textarea
     }
     try {
       const ta = document.createElement('textarea');
@@ -14192,6 +14219,9 @@
         btn.setAttribute('data-ha-tweaks', 'copy-entity-id');
         btn.path = MDI_CONTENT_COPY;
         btn.label = 'Copy entity ID';
+        // A quarter smaller than the header's other icons, so it reads as a
+        // light extra beside the gear.
+        btn.style.setProperty('--mdc-icon-size', '18px');
         btn.addEventListener('click', function (ev) {
           try {
             if (ev.preventDefault) ev.preventDefault();
@@ -14339,6 +14369,26 @@
       }
     },
 
+    // Where the copy text can be selected: inside the modal popup, not in
+    // the inert page behind it.
+    _copyHost: function () {
+      try {
+        const dialog = this._dialog;
+        const host =
+          dialog &&
+          dialog.shadowRoot &&
+          dialog.shadowRoot.querySelector('ha-adaptive-dialog');
+        if (host) {
+          return (
+            host.querySelector('.content') || host.querySelector('.content-wrapper') || host
+          );
+        }
+      } catch (e) {
+        // fall through
+      }
+      return null;
+    },
+
     _copy: function () {
       const entityId = this._entityId();
       if (!entityId) {
@@ -14346,7 +14396,7 @@
         return;
       }
       toast(
-        copyTextToClipboard(entityId)
+        copyTextToClipboard(entityId, this._copyHost())
           ? 'Copied ' + entityId
           : 'Copy failed for ' + entityId
       );

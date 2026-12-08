@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.25.1] - 2026-12-08
+
+### Fixed
+- The copy button in the entity popup now really copies. The popup is modal, which makes the page behind it inert, so the hidden text box the button used could not take the selection and the clipboard stayed as it was. The ID is selected inside the popup instead.
+
+### Changed
+- The copy button's icon is a quarter smaller, so it sits lightly beside the gear.
+
 ## [1.25.0] - 2026-12-08
 
 ### Added
