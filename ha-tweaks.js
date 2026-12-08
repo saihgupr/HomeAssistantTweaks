@@ -24,7 +24,7 @@
   // wins and the duplicate exits before registering listeners.
   if (window.HATweaks && window.HATweaks._loaded) return;
 
-  const HA_TWEAKS_VERSION = '1.24.1';
+  const HA_TWEAKS_VERSION = '1.25.0';
   const CONFIG_KEY = 'ha_tweaks_config';
   // Pre-1.9.0 keys: read once as fallback so existing users keep their toggles.
   const LEGACY_CONFIG_KEY = 'ha_mods_config';
@@ -9509,6 +9509,7 @@
     'marketplace-sidebar': 'mdi:store',
     'arrow-keys': 'mdi:keyboard-outline',
     'escape-exits-edit-mode': 'mdi:keyboard-esc',
+    'copy-entity-id': 'mdi:content-copy',
   };
 
   const MENU_ITEM_ICONS = {
@@ -13941,6 +13942,417 @@
     },
   };
 
+  /* ================================================================
+   * Copy entity ID in the entity popup
+   * - One icon button in the popup header, immediately left of the
+   *   settings gear. Clicking it copies the entity id, for example
+   *   sensor.hallway_sensor_colors, to the clipboard.
+   * - Home Assistant re-renders the header whenever the popup changes
+   *   page, which takes the button with it, so the observer puts it
+   *   back. Only the popup's first page shows it.
+   * ================================================================ */
+  const MDI_CONTENT_COPY =
+    'M19,21H8V7H19M19,5H8A2,2 0 0,0 6,7V21A2,2 0 0,0 8,23H19A2,2 0 0,0 21,21V7A2,2 0 0,0 19,5M16,1H4A2,2 0 0,0 2,3V17H4V3H16V1Z';
+
+  // Home Assistant on a plain HTTP address (for example
+  // http://192.168.1.4:8123) is not a secure context, so navigator.clipboard
+  // is missing there. Fall back to the hidden textarea every browser copies
+  // from.
+  function copyTextToClipboard(text) {
+    try {
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === 'function'
+      ) {
+        navigator.clipboard.writeText(text).catch(function () {
+          // toast already shown; ignore async failure
+        });
+        return true;
+      }
+    } catch (e) {
+      // fall through to the legacy path
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok =
+        typeof document.execCommand === 'function'
+          ? document.execCommand('copy')
+          : false;
+      if (ta.parentNode) ta.parentNode.removeChild(ta);
+      return !!ok;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  const CopyEntityIdTweak = {
+    id: 'copy-entity-id',
+    name: 'Copy entity ID in the popup',
+    description: 'A copy button in the entity popup header, left of the gear.',
+    newIn: '1.25.0',
+    defaultEnabled: true,
+
+    _btn: null,
+    _dialog: null,
+    _observer: null,
+    _onOpen: null,
+    _retryTimer: null,
+    _ensureTimer: null,
+
+    init: function () {
+      const self = this;
+      this._onOpen = function () {
+        try {
+          self._scheduleEnsure();
+        } catch (e) {
+          // ignore
+        }
+      };
+      // Capture: any card or row that opens the popup fires this on its way
+      // up to the app.
+      window.addEventListener('hass-more-info', this._onOpen, {
+        capture: true,
+      });
+      this._scheduleEnsure();
+    },
+
+    destroy: function () {
+      if (this._onOpen) {
+        window.removeEventListener('hass-more-info', this._onOpen, {
+          capture: true,
+        });
+        this._onOpen = null;
+      }
+      if (this._retryTimer) clearTimeout(this._retryTimer);
+      this._retryTimer = null;
+      if (this._ensureTimer) clearTimeout(this._ensureTimer);
+      this._ensureTimer = null;
+      this._disconnect();
+      this._removeButton();
+      this._dialog = null;
+    },
+
+    onNavigate: function () {
+      this._scheduleEnsure();
+    },
+
+    // The popup is often still being created when hass-more-info fires, so
+    // try once now and a few more times over the next second.
+    _scheduleEnsure: function () {
+      const self = this;
+      try {
+        this._ensure();
+      } catch (e) {
+        // ignore
+      }
+      let tries = 0;
+      if (this._retryTimer) clearTimeout(this._retryTimer);
+      const tick = function () {
+        tries++;
+        try {
+          self._ensure();
+        } catch (e) {
+          // ignore
+        }
+        if (tries < 10 && !self._btn) {
+          self._retryTimer = setTimeout(tick, 100);
+        } else {
+          self._retryTimer = null;
+        }
+      };
+      this._retryTimer = setTimeout(tick, 100);
+    },
+
+    _ensure: function () {
+      const dialog = this._findDialog();
+      if (!dialog) {
+        this._dialog = null;
+        this._disconnect();
+        this._removeButton();
+        return;
+      }
+      if (dialog !== this._dialog) {
+        this._dialog = dialog;
+        this._observe(dialog);
+      }
+      if (!this._onFirstPage(dialog)) {
+        this._removeButton();
+        return;
+      }
+      const host = this._headerHost(dialog);
+      try {
+        if (this._btn && host && this._btn.parentNode === host && this._btn.isConnected) {
+          return;
+        }
+      } catch (e) {
+        // fall through and put it back
+      }
+      this._insert(host);
+    },
+
+    // ha-more-info-dialog lives inside one of the app's shadow roots, so a
+    // plain document lookup misses it. Walk open roots until it shows up.
+    _findDialog: function () {
+      try {
+        if (this._dialog && this._dialog.isConnected) return this._dialog;
+      } catch (e) {
+        // walk below
+      }
+      const hits = [];
+      function collect(root) {
+        if (!root) return;
+        let direct = [];
+        try {
+          direct = root.querySelectorAll('ha-more-info-dialog');
+        } catch (e) {
+          direct = [];
+        }
+        for (let i = 0; i < direct.length; i++) hits.push(direct[i]);
+        let nodes = [];
+        try {
+          nodes = root.querySelectorAll('*');
+        } catch (e) {
+          nodes = [];
+        }
+        for (let i = 0; i < nodes.length; i++) {
+          const node = nodes[i];
+          if (node && node.shadowRoot) collect(node.shadowRoot);
+        }
+      }
+      try {
+        collect(document);
+      } catch (e) {
+        return null;
+      }
+      // During a close/open swap two can exist for a moment; the open one wins.
+      for (let i = 0; i < hits.length; i++) {
+        try {
+          if (hits[i]._open) return hits[i];
+        } catch (e) {
+          // keep looking
+        }
+      }
+      return hits[0] || null;
+    },
+
+    // Same rule as the popup's arrow shortcuts: the first page is the entity
+    // itself. Settings, History, Details and Related keep their own headers.
+    _onFirstPage: function (dialog) {
+      try {
+        const view = new URLSearchParams(window.location.search).get(
+          'more-info-view'
+        );
+        if (view && view !== 'info') return false;
+      } catch (e) {
+        // fall through to the dialog
+      }
+      try {
+        if (typeof dialog._currView === 'string' && dialog._currView !== 'info') {
+          return false;
+        }
+        if (Array.isArray(dialog._childViewStack) && dialog._childViewStack.length) {
+          return false;
+        }
+      } catch (e) {
+        // ignore
+      }
+      return true;
+    },
+
+    // The header actions are light-DOM children of the dialog inside the
+    // more-info dialog's shadow root: ha-adaptive-dialog on current builds,
+    // ha-dialog on older ones.
+    _headerHost: function (dialog) {
+      try {
+        const root = dialog && dialog.shadowRoot;
+        if (root) {
+          const adaptive = root.querySelector('ha-adaptive-dialog');
+          if (adaptive) return adaptive;
+          const plain = root.querySelector('ha-dialog');
+          if (plain) return plain;
+        }
+      } catch (e) {
+        // fall through to the dialog itself
+      }
+      return dialog;
+    },
+
+    _insert: function (host) {
+      if (!host) return;
+      const self = this;
+      if (!this._btn) {
+        const btn = document.createElement('ha-icon-button');
+        btn.setAttribute('data-ha-tweaks', 'copy-entity-id');
+        btn.path = MDI_CONTENT_COPY;
+        btn.label = 'Copy entity ID';
+        btn.addEventListener('click', function (ev) {
+          try {
+            if (ev.preventDefault) ev.preventDefault();
+            if (ev.stopPropagation) ev.stopPropagation();
+          } catch (e) {
+            // ignore
+          }
+          self._copy();
+        });
+        this._btn = btn;
+      }
+      let slotName = 'headerActionItems';
+      let gear = null;
+      try {
+        const overflow = this._findOverflow(host);
+        gear = this._findSettingsButton(overflow);
+        const anchor = gear || overflow;
+        const attr = anchor && anchor.getAttribute('slot');
+        if (attr) slotName = attr;
+      } catch (e) {
+        // keep the default
+      }
+      // Take the gear's slot name: "headerActionItems" on current builds,
+      // "actionItems" on older headers, so the button never lands at the
+      // bottom of the dialog.
+      this._btn.setAttribute('slot', slotName);
+      try {
+        if (gear && gear.parentNode === host) {
+          host.insertBefore(this._btn, gear);
+        } else {
+          host.appendChild(this._btn);
+        }
+      } catch (e) {
+        // ignore
+      }
+    },
+
+    // The header actions are light-DOM children of ha-adaptive-dialog. The
+    // overflow (three dots) is its ha-dropdown.
+    _findOverflow: function (dialog) {
+      try {
+        const children = dialog.children || [];
+        for (let i = 0; i < children.length; i++) {
+          const el = children[i];
+          if (!el || el === this._btn) continue;
+          if (((el.tagName || '') + '').toUpperCase() !== 'HA-DROPDOWN') continue;
+          const slot = el.getAttribute('slot') || '';
+          if (slot.indexOf('ctionItem') === -1) continue;
+          return el;
+        }
+      } catch (e) {
+        // ignore
+      }
+      return null;
+    },
+
+    // The gear sits right before the overflow, so this stays correct whatever
+    // icon a build uses for it.
+    _findSettingsButton: function (overflow) {
+      if (!overflow) return null;
+      try {
+        let prev = overflow.previousElementSibling;
+        if (prev === this._btn) prev = prev.previousElementSibling;
+        if (prev && ((prev.tagName || '') + '').toUpperCase() === 'HA-ICON-BUTTON') {
+          return prev;
+        }
+      } catch (e) {
+        // ignore
+      }
+      return null;
+    },
+
+    _observe: function (dialog) {
+      const self = this;
+      this._disconnect();
+      if (typeof MutationObserver === 'undefined') return;
+      try {
+        this._observer = new MutationObserver(function () {
+          // Home Assistant can swap the whole dialog out between opens. Drop
+          // the stale reference so the next pass finds the new one.
+          try {
+            if (self._dialog && !self._dialog.isConnected) self._dialog = null;
+          } catch (e) {
+            self._dialog = null;
+          }
+          // Lit rebuilds the header actions on page changes and takes the
+          // button with it. One debounced pass puts it back.
+          if (self._ensureTimer) return;
+          self._ensureTimer = setTimeout(function () {
+            self._ensureTimer = null;
+            try {
+              self._ensure();
+            } catch (e) {
+              // ignore
+            }
+          }, 50);
+        });
+        const root = dialog && dialog.shadowRoot;
+        if (root) this._observer.observe(root, { childList: true, subtree: true });
+        // Watching where the dialog sits catches it being replaced, which
+        // its own shadow root cannot show.
+        const parent = dialog && dialog.parentNode;
+        if (parent) this._observer.observe(parent, { childList: true });
+        if (!root && !parent) this._observer = null;
+      } catch (e) {
+        this._observer = null;
+      }
+    },
+
+    _disconnect: function () {
+      try {
+        if (this._observer) this._observer.disconnect();
+      } catch (e) {
+        // ignore
+      }
+      this._observer = null;
+    },
+
+    _removeButton: function () {
+      try {
+        if (this._btn && this._btn.parentNode) {
+          this._btn.parentNode.removeChild(this._btn);
+        }
+      } catch (e) {
+        // ignore
+      }
+      this._btn = null;
+    },
+
+    _entityId: function () {
+      try {
+        if (this._dialog && typeof this._dialog._entityId === 'string') {
+          return this._dialog._entityId;
+        }
+      } catch (e) {
+        // fall through to the URL
+      }
+      try {
+        const id = new URLSearchParams(window.location.search).get(
+          'more-info-entity-id'
+        );
+        return typeof id === 'string' && id ? id : null;
+      } catch (e) {
+        return null;
+      }
+    },
+
+    _copy: function () {
+      const entityId = this._entityId();
+      if (!entityId) {
+        toast('No entity ID to copy');
+        return;
+      }
+      toast(
+        copyTextToClipboard(entityId)
+          ? 'Copied ' + entityId
+          : 'Copy failed for ' + entityId
+      );
+    },
+  };
+
   /* ---------- boot ---------- */
   TweakRegistry.register(AutomationContextMenuTweak);
   TweakRegistry.register(ArrowKeysTweak);
@@ -13957,6 +14369,7 @@
   TweakRegistry.register(MarketplaceSidebarTweak);
   TweakRegistry.register(EditorVersionHistoryTweak);
   TweakRegistry.register(EscapeExitsEditModeTweak);
+  TweakRegistry.register(CopyEntityIdTweak);
 
   window.addEventListener('location-changed', handleRouteChange);
   window.addEventListener('popstate', handleRouteChange);
