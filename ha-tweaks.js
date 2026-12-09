@@ -24,7 +24,7 @@
   // wins and the duplicate exits before registering listeners.
   if (window.HATweaks && window.HATweaks._loaded) return;
 
-  const HA_TWEAKS_VERSION = '1.25.5';
+  const HA_TWEAKS_VERSION = '1.25.6';
   const CONFIG_KEY = 'ha_tweaks_config';
   // Pre-1.9.0 keys: read once as fallback so existing users keep their toggles.
   const LEGACY_CONFIG_KEY = 'ha_mods_config';
@@ -14557,7 +14557,9 @@
         .then(function (copied) {
           showPopupToast(
             host,
-            copied ? 'Copied to clipboard' : 'Copy failed for ' + entityId
+            copied
+              ? 'Copied ' + entityId + ' to clipboard'
+              : 'Copy failed for ' + entityId
           );
         })
         .catch(function () {
