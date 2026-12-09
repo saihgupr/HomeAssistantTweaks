@@ -43,6 +43,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Copy an entity's ID from its popup.** A copy button now sits in the entity popup header, just left of the gear. Clicking it puts the entity ID, like `sensor.hallway_sensor_colors`, on the clipboard and says so in a toast. It only shows on the popup's first page, and the new **Copy entity ID in the popup** switch in settings (`T`) turns it off.
 
+## [1.24.2] - 2026-12-07
+
+### Fixed
+- A disabled chip stays disabled when its state changes. The state was saved against the chip's visible text, which includes live values like a temperature, so the chip came back as soon as that text changed. It is saved against the chip's own config now, and older saved entries still match.
+
 ## [1.24.1] - 2026-12-06
 
 ### Fixed

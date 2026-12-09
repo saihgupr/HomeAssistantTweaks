@@ -7555,9 +7555,10 @@
    * capture-phase click on the "..." trigger, just before HA opens the
    * menu, and re-added every time the menu opens.
    *
-   * Disabled chips are remembered per dashboard view by the label Home
-   * Assistant gives them (the entity name on built-in chips), so a
-   * reload or a reshuffle keeps the state on the right chip.
+   * Disabled chips are remembered per dashboard view by the chip's own
+   * config, so a reload, a reshuffle, or a changing state keeps the
+   * state on the right chip. Chips without one fall back to their label
+   * or the elements they render.
    * ================================================================ */
   const ChipDisableMenuTweak = {
     id: 'chip-disable-menu',
@@ -7721,16 +7722,43 @@
       return out;
     },
 
-    // What a chip is remembered by: the label Home Assistant gives it
-    // (the entity name on built-in chips), else the text it renders.
-    _badgeKey: function (badge) {
+    // What a chip is remembered by, most stable first: the chip's own
+    // YAML config (it does not change when the state does), the label
+    // Home Assistant gives it, the elements inside it, and finally the
+    // text it rendered before 1.24.2. Every saved form still matches, so
+    // older entries keep working until the chip is toggled again.
+    _badgeKeys: function (badge) {
+      const keys = [];
+      const add = function (key) {
+        if (key && keys.indexOf(key) < 0) keys.push(key);
+      };
+      const configured = this._configKeyOf(badge);
+      if (configured) add('c:' + configured);
       try {
         const labelled = querySelectorAllDeep('[aria-label]', badge);
         for (let i = 0; i < labelled.length; i++) {
           const el = labelled[i];
           const label = el && el.getAttribute ? el.getAttribute('aria-label') : '';
-          if (label && label.trim()) return 'a:' + label.trim();
+          if (label && label.trim()) {
+            add('a:' + label.trim());
+            break;
+          }
         }
+      } catch (e) {
+        // ignore
+      }
+      try {
+        const names = [];
+        const all = querySelectorAllDeep('*', badge);
+        for (let i = 0; i < all.length; i++) {
+          names.push(String(all[i].tagName || '').toLowerCase());
+        }
+        const joined = names.join('>').slice(0, 200);
+        add(joined ? 'n:' + joined : '');
+      } catch (e) {
+        // ignore
+      }
+      try {
         let text = '';
         const collect = function (root) {
           let kids = [];
@@ -7750,10 +7778,31 @@
         };
         collect(badge);
         text = text.replace(/\s+/g, ' ').trim().slice(0, 80);
-        return text ? 't:' + text : '';
+        add(text ? 't:' + text : '');
       } catch (e) {
-        return '';
+        // ignore
       }
+      return keys;
+    },
+
+    _badgeKey: function (badge) {
+      const keys = this._badgeKeys(badge);
+      return keys.length ? keys[0] : '';
+    },
+
+    // The chip's own config (set on it or on an element inside it), as a
+    // string, or '' when none is found.
+    _configKeyOf: function (badge) {
+      try {
+        const nodes = [badge].concat(querySelectorAllDeep('*', badge));
+        for (let i = 0; i < nodes.length; i++) {
+          const cfg = nodes[i] ? nodes[i]._config : null;
+          if (cfg && typeof cfg === 'object') return JSON.stringify(cfg);
+        }
+      } catch (e) {
+        // ignore
+      }
+      return '';
     },
 
     // Which chips on screen are off: saved chips are matched by key
@@ -7764,7 +7813,7 @@
       const entries = this._entries();
       if (!entries.length) return flags;
       const keys = [];
-      for (let i = 0; i < list.length; i++) keys.push(this._badgeKey(list[i]));
+      for (let i = 0; i < list.length; i++) keys.push(this._badgeKeys(list[i]));
       const used = [];
       for (let i = 0; i < list.length; i++) used.push(false);
       for (let e = 0; e < entries.length; e++) {
@@ -7772,7 +7821,7 @@
         let match = -1;
         if (entry.k) {
           for (let i = 0; i < keys.length; i++) {
-            if (!used[i] && keys[i] === entry.k) {
+            if (!used[i] && keys[i].indexOf(entry.k) >= 0) {
               match = i;
               break;
             }
@@ -7800,12 +7849,15 @@
         const list = this._visibleBadges();
         const index = list.indexOf(badge);
         if (index < 0) return;
-        const key = this._badgeKey(badge);
+        const keys = this._badgeKeys(badge);
+        const key = keys[0] || '';
         const map = this._readMap();
         const view = this._viewKey();
+        // Keyed entries belong to their chip, so only that chip's keys are
+        // dropped. Position is used only for entries saved without a key.
         const entries = this._entries().filter(function (entry) {
-          if (key && entry.k === key) return false;
-          return entry.i !== index;
+          if (entry.k && keys.indexOf(entry.k) >= 0) return false;
+          return entry.k ? true : entry.i !== index;
         });
         if (off) entries.push({ i: index, k: key });
         entries.sort(function (a, b) {
