@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.25.5] - 2026-12-09
+
+### Fixed
+- The copy button works in the entity popup again. While the popup is open, everything behind it is locked, so the hidden field the button copied from could not take focus and the clipboard stayed as it was. The field now goes inside the popup, the same way Home Assistant fixed its own copy buttons in 2026.3.4. The toast only says **Copied to clipboard** when the browser confirms the copy.
+
 ## [1.25.4] - 2026-12-08
 
 ### Fixed

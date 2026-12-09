@@ -24,7 +24,7 @@
   // wins and the duplicate exits before registering listeners.
   if (window.HATweaks && window.HATweaks._loaded) return;
 
-  const HA_TWEAKS_VERSION = '1.25.4';
+  const HA_TWEAKS_VERSION = '1.25.5';
   const CONFIG_KEY = 'ha_tweaks_config';
   // Pre-1.9.0 keys: read once as fallback so existing users keep their toggles.
   const LEGACY_CONFIG_KEY = 'ha_mods_config';
@@ -13958,31 +13958,151 @@
   // http://192.168.1.4:8123) is not a secure context, so navigator.clipboard
   // is missing there and a copy has to go through the browser's old copy
   // command.
-  function copyTextToClipboard(text, host) {
+  //
+  // The entity popup is a modal dialog in the top layer, and everything
+  // outside it is inert, so a text field down in the page cannot take the
+  // selection. Home Assistant had the same bug in its own dialogs and fixed
+  // it by putting the field inside the dialog, so that is the first thing
+  // tried here.
+  function deepActiveElement() {
+    let el = document.activeElement;
+    let guard = 0;
+    while (el && el.shadowRoot && el.shadowRoot.activeElement && guard++ < 10) {
+      el = el.shadowRoot.activeElement;
+    }
+    return el;
+  }
+
+  // Walk the open shadow roots under the popup and return its native
+  // <dialog open> element. That element is the one tree the browser keeps
+  // interactive while the popup is open.
+  function findNativeDialog(start) {
+    if (!start) return null;
+    const queue = [];
+    try {
+      if (start.shadowRoot) queue.push(start.shadowRoot);
+    } catch (e) {
+      return null;
+    }
+    let guard = 0;
+    while (queue.length && guard++ < 600) {
+      const root = queue.shift();
+      let found = null;
+      try {
+        found = root.querySelector('dialog[open]');
+      } catch (e) {
+        found = null;
+      }
+      if (found) return found;
+      let nodes = [];
+      try {
+        nodes = root.querySelectorAll('*');
+      } catch (e) {
+        nodes = [];
+      }
+      for (let i = 0; i < nodes.length; i++) {
+        if (nodes[i].shadowRoot) queue.push(nodes[i].shadowRoot);
+      }
+    }
+    return null;
+  }
+
+  // Select the text in a field inside the open dialog and copy it. Returns
+  // true only when the field really took focus and the copy command reported
+  // success.
+  function copyThroughField(text, container) {
+    if (!container || typeof container.appendChild !== 'function') return false;
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    // Safari will not copy from a field it considers not drawn, so no
+    // opacity 0 here: a 1px transparent field for a moment instead.
+    ta.style.cssText =
+      'position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;margin:0;' +
+      'font-size:16px;color:transparent;background:transparent;caret-color:transparent;' +
+      'resize:none;overflow:hidden;';
+    try {
+      container.appendChild(ta);
+      ta.focus();
+      const focused = deepActiveElement() === ta;
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(ta);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+      } catch (e) {
+        // the field's own select below still covers most browsers
+      }
+      ta.select();
+      try {
+        ta.setSelectionRange(0, String(text).length);
+      } catch (e) {
+        // ignore
+      }
+      const ok =
+        typeof document.execCommand === 'function'
+          ? document.execCommand('copy')
+          : false;
+      if (focused && ok) return true;
+    } catch (e) {
+      // try the next container
+    } finally {
+      try {
+        if (ta.parentNode) ta.parentNode.removeChild(ta);
+      } catch (e) {
+        // ignore
+      }
+    }
+    return false;
+  }
+
+  async function copyTextToClipboard(text, host, dialogEl) {
     try {
       if (
         typeof navigator !== 'undefined' &&
         navigator.clipboard &&
         typeof navigator.clipboard.writeText === 'function'
       ) {
-        navigator.clipboard.writeText(text).catch(function () {
-          // toast already shown; ignore async failure
-        });
-        return true;
+        try {
+          await navigator.clipboard.writeText(text);
+          return true;
+        } catch (e) {
+          // fall through to the browser's old copy command
+        }
       }
     } catch (e) {
-      // fall through to the legacy path
+      // fall through to the browser's old copy command
     }
-    // The entity popup is modal, which makes everything behind it inert: a
-    // hidden textarea down in the page cannot be focused, so the copy would
-    // quietly copy nothing. Select the text inside the popup instead, where
-    // a selection still works.
+
+    // Inside the popup first, then the popup's native dialog, then whatever
+    // holds focus. All three sit outside the inert part of the page.
+    const containers = [];
+    if (host) containers.push(host);
+    try {
+      const native = findNativeDialog(dialogEl);
+      if (native) containers.push(native);
+    } catch (e) {
+      // keep the list as it is
+    }
+    try {
+      const active = deepActiveElement();
+      const root = active && active.getRootNode ? active.getRootNode() : null;
+      if (root && root.nodeType !== 9) containers.push(root);
+    } catch (e) {
+      // keep the list as it is
+    }
+    for (let i = 0; i < containers.length; i++) {
+      if (copyThroughField(text, containers[i])) return true;
+    }
+
+    // Older builds without a native dialog: select the text inside the popup
+    // instead, where a selection still works.
     try {
       if (host && host.parentNode) {
         const span = document.createElement('span');
         span.textContent = text;
         span.style.cssText =
-          'position:fixed;top:0;left:0;opacity:0;pointer-events:none;';
+          'position:fixed;top:0;left:0;font-size:16px;color:transparent;';
         host.appendChild(span);
         const range = document.createRange();
         range.selectNodeContents(span);
@@ -14432,8 +14552,17 @@
         return;
       }
       const host = this._copyHost();
-      const copied = copyTextToClipboard(entityId, host);
-      showPopupToast(host, copied ? 'Copied to clipboard' : 'Copy failed for ' + entityId);
+      const dialog = this._dialog;
+      copyTextToClipboard(entityId, host, dialog)
+        .then(function (copied) {
+          showPopupToast(
+            host,
+            copied ? 'Copied to clipboard' : 'Copy failed for ' + entityId
+          );
+        })
+        .catch(function () {
+          showPopupToast(host, 'Copy failed for ' + entityId);
+        });
     },
   };
 
